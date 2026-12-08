@@ -208,7 +208,7 @@ export async function cerrarTurnoAction(_p: EstadoAccion, fd: FormData): Promise
   if (r.error) return { error: r.error };
   revalidar();
   // Las etiquetas se imprimen al terminar la producción, no en cada turno (reunión 20/11/2026).
-  return { ok: `Turno cerrado${r.piezas != null ? `: ${r.piezas} piezas en el turno` : ""}${r.cajas ? `, ${r.cajas} cajas a stock` : ""}.` };
+  return { ok: `Turno cerrado${r.piezas != null ? `: ${r.piezas} piezas en el turno` : ""}${r.cajas ? `, ${r.cajas} cajas a stock` : ""}${r.enPallet ? `, ${r.enPallet} piezas en pallet (sin caja)` : ""}.` };
 }
 
 export async function cerrarProduccionTallerAction(_p: EstadoAccion, fd: FormData): Promise<EstadoAccion> {
@@ -229,5 +229,5 @@ export async function cerrarProduccionTallerAction(_p: EstadoAccion, fd: FormDat
   // Las etiquetas aparecen al terminar la producción (reunión 20/11/2026): si
   // hay cajas, se pasa directo a imprimirlas. Los accesorios no llevan caja.
   if (r.cajas) redirect(`/taller/etiquetas?ciclo=${Number(fd.get("cicloId"))}&fin=1`);
-  return { ok: `Producción cerrada: ${r.piezasAStock} piezas entraron a stock.` };
+  return { ok: `Producción cerrada: ${r.piezasAStock} piezas entraron a stock${r.enPallet ? ` (${r.enPallet} en pallet, sin caja ni etiqueta)` : ""}.` };
 }

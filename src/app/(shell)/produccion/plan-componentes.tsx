@@ -152,6 +152,12 @@ export function TarjetaTanda({ t, posicion, puedePlanificar }: { t: TandaVista; 
         </div>
       </div>
 
+      {t.pedidos.some((p) => p.pallet) && (
+        <p className="aviso aviso-info mt-3 py-1.5 text-xs">
+          <b>{fmtNumero(t.pedidos.filter((p) => p.pallet).reduce((x, p) => x + p.cantidad, 0), 0)} piezas van en pallet</b> (
+          {[...new Set(t.pedidos.filter((p) => p.pallet).map((p) => p.clienteNombre))].join(", ")}): sin cajas ni etiqueta. El resto, en cajas.
+        </p>
+      )}
       {t.avisos.length > 0 && (
         <ul className="mt-3 space-y-1">
           {t.avisos.map((a) => (
@@ -250,6 +256,7 @@ function ListaPedidos({ t }: { t: TandaVista }) {
           </Link>
           <span>{p.clienteNombre}</span>
           <span className="text-foreground-muted">· {fmtNumero(p.cantidad, 0)} u.</span>
+          {p.pallet && <span className="badge-estado badge-naranja">Palletizado</span>}
           <span className="text-xs text-foreground-muted">
             ingresó {fmtFecha(p.fechaPedido)}
             {p.fechaEntrega ? ` · entrega ${fmtFecha(p.fechaEntrega)}` : ""}
@@ -300,6 +307,7 @@ export function TarjetaGrupo({ g, tieneArranque, puedePlanificar }: { g: GrupoPl
                     #{l.pedidoId}
                   </Link>
                   <span>{l.clienteNombre}</span>
+                  {l.pallet && <span className="badge-estado badge-naranja">Palletizado</span>}
                   <span className="text-xs text-foreground-muted">
                     ingresó {fmtFecha(l.fechaPedido)}
                     {l.fechaEntrega ? ` · entrega ${fmtFecha(l.fechaEntrega)}` : ""}

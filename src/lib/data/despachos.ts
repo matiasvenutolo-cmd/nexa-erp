@@ -286,7 +286,9 @@ export async function listarDespachos(pedidoId: number): Promise<DespachoDetalle
 }
 
 /** Cajas con unidades disponibles de los productos del pedido — ayuda al armado. */
-export async function cajasDisponibles(productoIds: number[]) {
+/** Cajas con unidades sin comprometer. Los pallets (08/12/2026) sólo
+ *  aparecen para el pedido que los encargó (`pedidoLineaIds`), y primero. */
+export async function cajasDisponibles(productoIds: number[], pedidoLineaIds: number[] = []) {
   if (productoIds.length === 0) return [];
   const filas = await db
     .select({
@@ -296,11 +298,18 @@ export async function cajasDisponibles(productoIds: number[]) {
       cantidad: caja.cantidad,
       partidaNumero: partidaNexaSql,
       fecha: caja.fecha,
+      esPallet: caja.esPallet,
     })
     .from(caja)
     .innerJoin(partida, eq(caja.partidaId, partida.id))
-    .where(and(inArray(caja.productoId, productoIds), inArray(caja.estado, ["EN_STOCK"])))
-    .orderBy(asc(caja.fecha), asc(caja.id));
+    .where(
+      and(
+        inArray(caja.productoId, productoIds),
+        inArray(caja.estado, ["EN_STOCK"]),
+        pedidoLineaIds.length ? sql`(${caja.esPallet} = false or ${caja.pedidoLineaId} in (${sql.join(pedidoLineaIds.map((x) => sql`${x}`), sql`, `)}))` : eq(caja.esPallet, false),
+      ),
+    )
+    .orderBy(sql`${caja.esPallet} desc`, asc(caja.fecha), asc(caja.id));
   const usado = await usadoDeCajas(db, filas.map((f) => f.id));
   return filas
     .map((f) => ({ ...f, disponible: f.cantidad - (usado.get(f.id) ?? 0) }))
@@ -447,6 +456,11 @@ export async function piquear(
         if (c.estado === "BAJA") {
           await registrar(input.cantidad ?? c.cantidad, linea.id, "Caja dada de baja.");
           return { alerta: `La caja ${codigo} está dada de baja.` };
+        }
+        // Un pallet se produjo para un pedido: no se lo lleva otro (08/12/2026).
+        if (c.esPallet && c.pedidoLineaId !== linea.id) {
+          await registrar(input.cantidad ?? c.cantidad, linea.id, "Pallet de otro pedido.");
+          return { alerta: `${codigo} es un pallet producido para otro pedido.` };
         }
         disponibleCaja = c.cantidad - ((await usadoDeCajas(tx, [c.id])).get(c.id) ?? 0);
       }

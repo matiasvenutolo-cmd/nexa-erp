@@ -105,6 +105,8 @@ export type LineaPendiente = {
   pedidoLineaId: number;
   pedidoId: number;
   clienteNombre: string;
+  /** El pedido se entrega palletizado (08/12/2026). */
+  pallet: boolean;
   fechaPedido: string;
   fechaEntrega: string | null;
   prioridad: number;
@@ -170,6 +172,7 @@ export async function gruposParaPlanificar(hoy = hoyISO()): Promise<GrupoPlanifi
       pedidoId: pedido.id,
       productoId: pedidoLinea.productoId,
       clienteNombre: cliente.nombre,
+      formaEntrega: pedido.formaEntrega,
       fechaPedido: pedido.fechaPedido,
       fechaEntrega: pedido.fechaEntregaPactada,
       prioridad: pedido.prioridad,
@@ -209,6 +212,7 @@ export async function gruposParaPlanificar(hoy = hoyISO()): Promise<GrupoPlanifi
       pedidoLineaId: l.pedidoLineaId,
       pedidoId: l.pedidoId,
       clienteNombre: l.clienteNombre,
+      pallet: l.formaEntrega === "PALLET",
       fechaPedido: l.fechaPedido,
       fechaEntrega: l.fechaEntrega,
       prioridad: l.prioridad,
@@ -284,7 +288,7 @@ export type TandaVista = {
   observaciones: string | null;
   postergadaMotivo: string | null;
   cicloId: number | null;
-  pedidos: { pedidoId: number; pedidoLineaId: number; clienteNombre: string; cantidad: number; fechaPedido: string; fechaEntrega: string | null; prioridad: number; alerta: AlertaEntrega }[];
+  pedidos: { pedidoId: number; pedidoLineaId: number; clienteNombre: string; pallet: boolean; cantidad: number; fechaPedido: string; fechaEntrega: string | null; prioridad: number; alerta: AlertaEntrega }[];
   receta: Receta | null;
   recetaArranque: Receta | null;
   /** Cargas de receta necesarias para lo que falta producir (redondeo hacia arriba). */
@@ -465,6 +469,7 @@ export async function listarTandas(opts: { incluirCerradas?: boolean; hoy?: stri
         pedidoLineaId: tandaPedido.pedidoLineaId,
         cantidad: tandaPedido.cantidad,
         clienteNombre: cliente.nombre,
+        pallet: sql<boolean>`${pedido.formaEntrega} = 'PALLET'`,
         fechaPedido: pedido.fechaPedido,
         fechaEntrega: pedido.fechaEntregaPactada,
         prioridad: pedido.prioridad,

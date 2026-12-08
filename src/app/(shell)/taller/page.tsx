@@ -155,6 +155,28 @@ function TextoReceta({ receta }: { receta: Receta }) {
   );
 }
 
+/** Piezas que van en pallet (08/12/2026): el operario no las pone en caja. */
+function AvisoPallet({ pedidos, objetivo, hechas }: { pedidos: { cliente: string; pedidoId: number; piezas: number }[]; objetivo: number | null; hechas?: number }) {
+  if (pedidos.length === 0) return null;
+  const total = pedidos.reduce((t, p) => t + p.piezas, 0);
+  return (
+    <div className="rounded-xl border-2 border-[#ee7d30] bg-[rgba(238,125,48,0.08)] p-3 text-sm">
+      <div className="font-bold text-[#b4521a]">
+        {fmtNumero(total, 0)} piezas van en pallet: no las pongas en caja
+      </div>
+      <ul className="mt-1">
+        {pedidos.map((p) => (
+          <li key={p.pedidoId}>
+            {fmtNumero(p.piezas, 0)} para <b>{p.cliente}</b> (pedido #{p.pedidoId})
+          </li>
+        ))}
+      </ul>
+      {objetivo != null && objetivo > total && <div className="mt-1 text-foreground-muted">El resto ({fmtNumero(objetivo - total, 0)}) va en cajas.</div>}
+      {hechas != null && hechas > 0 && <div className="mt-1 text-foreground-muted">Ya hay {fmtNumero(hechas, 0)} en pallet de los turnos anteriores.</div>}
+    </div>
+  );
+}
+
 function DespuesSigue({ t }: { t: Vista["asignadas"][number] | undefined }) {
   if (!t) return null;
   return (
@@ -288,6 +310,7 @@ function EnCola({ v, iny, golpes, ot, quien }: { v: Vista; iny: string; golpes: 
           )}
           {t.observaciones && <p className="mt-2">Indicaciones: {t.observaciones}</p>}
         </div>
+        <AvisoPallet pedidos={t.enPallet} objetivo={t.cantidad} />
         {t.sePuedeArrancar ? (
           <FormArrancar t={t} golpes={golpes} ot={ot} quien={quien} conMotivo={false} boton="Arrancar" />
         ) : (
@@ -342,6 +365,11 @@ function ConProduccion({ v, p, ot, quien }: { v: Vista; p: Prod; ot: OpcionesTur
         <div className="text-sm text-foreground-muted">
           {p.productoDescripcion} · {p.objetivo != null ? `${fmtNumero(p.objetivo, 0)} piezas` : "sin cantidad objetivo"}
         </div>
+        {p.enPallet.length > 0 && (
+          <div className="mt-3">
+            <AvisoPallet pedidos={p.enPallet} objetivo={p.objetivo} hechas={p.piezasEnPallet} />
+          </div>
+        )}
       </section>
       {estado === "RELEVO" && <Relevo p={p} pie={v.pie} ot={ot} quien={quien} />}
       {estado === "PAUSADA" && <Pausada p={p} />}

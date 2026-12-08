@@ -11,6 +11,7 @@ import {
   disponibilidadArmado,
   etiquetaPrioridad,
   obtenerPedido,
+  palletsDelPedido,
 } from "@/lib/data/pedidos";
 import { claveColor } from "@/lib/catalogo-normalizacion";
 import { listarDespachos, remitoInterno, situacionLineas, type DespachoDetalle } from "@/lib/data/despachos";
@@ -59,6 +60,7 @@ export default async function DetallePedidoPage({
   const conPrecios = await verPreciosDe(usuario);
   const abierto = pedido.estado !== "ENTREGADO" && pedido.estado !== "CANCELADO";
 
+  const pallets = await palletsDelPedido(pedidoId);
   const [lineas, despachos, cambiosPrioridad, reclamos, cola] = await Promise.all([
     situacionLineas(pedidoId),
     listarDespachos(pedidoId),
@@ -231,6 +233,7 @@ export default async function DetallePedidoPage({
         <Dato label="Entrega comprometida" valor={pedido.fechaEntregaPactada ? fmtFecha(pedido.fechaEntregaPactada) : "—"} />
         <Dato label="Contacto" valor={pedido.contacto ?? "—"} />
         <Dato label="Entrega" valor={pedido.modoEntrega ?? "—"} />
+        <Dato label="Cómo se entrega" valor={pedido.formaEntrega === "PALLET" ? "Palletizado (sin cajas)" : "En cajas"} />
         {conPrecios && <Dato label="Total" valor={fmtMoneda(pedido.total)} />}
         {conPrecios && pedido.senia != null && <Dato label="Seña" valor={fmtMoneda(pedido.senia)} />}
         {conPrecios && pedido.metodoPago && <Dato label="Método de pago" valor={pedido.metodoPago} />}
@@ -246,6 +249,21 @@ export default async function DetallePedidoPage({
           </div>
         )}
       </div>
+
+      {pallets.length > 0 && (
+        <section className="rounded-lg border border-border bg-surface p-4 text-sm">
+          <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-foreground-muted">Pallets producidos para este pedido</h2>
+          <ul className="flex flex-wrap gap-2">
+            {pallets.map((p) => (
+              <li key={p.id} className="badge-estado badge-info">
+                <span className="font-mono">{p.codigo}</span> · {p.productoCodigo.split("-")[0]} · {fmtNumero(p.cantidad, 0)} piezas · partida {p.partida} ·{" "}
+                {p.estado === "DESPACHADA" ? "entregado" : p.estado === "ARMADA" ? "armado" : "en stock"}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-xs text-foreground-muted">Sin etiqueta: se arman con su código desde el armado del pedido. La partida queda registrada igual que en una caja.</p>
+        </section>
+      )}
 
       <div className="overflow-hidden rounded-lg border border-border bg-surface">
         <div className="overflow-x-auto">

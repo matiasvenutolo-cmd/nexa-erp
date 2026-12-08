@@ -108,6 +108,9 @@ export async function crearPedidoAction(_prev: FormState, fd: FormData): Promise
   // nube, para que coincidan (listado de mejoras durante el uso, nov. 2026).
   const numeroOrden = String(fd.get("numeroOrden") ?? "").trim();
   if (!numeroOrden) return { error: "Cargá el N° de orden del pedido." };
+  // Cajas o pallet: obligatorio al cargar (pedido del cliente, 08/12/2026).
+  const formaEntrega = fd.get("formaEntrega");
+  if (formaEntrega !== "CAJA" && formaEntrega !== "PALLET") return { error: "Elegí cómo se entrega: en cajas o palletizado." };
   const prioridad = Number(fd.get("prioridad") ?? 0) || 0;
   // Igual que arriba: quien no ve precios en la UI tampoco puede fijarlos
   // mandando el campo a mano.
@@ -126,6 +129,7 @@ export async function crearPedidoAction(_prev: FormState, fd: FormData): Promise
     domicilioEntrega,
     modoEntrega: String(fd.get("modoEntrega") ?? "").trim() || null,
     requiereColocacion: fd.get("requiereColocacion") === "1",
+    formaEntrega,
     metodoPago,
     total: total || null,
     senia: senia || null,
@@ -175,6 +179,7 @@ export async function editarPedidoAction(_prev: FormState, fd: FormData): Promis
     domicilioEntrega: String(fd.get("domicilio") ?? "").trim() || null,
     modoEntrega: String(fd.get("modoEntrega") ?? "").trim() || null,
     requiereColocacion: fd.get("requiereColocacion") === "1",
+    formaEntrega: fd.get("formaEntrega") === "PALLET" ? "PALLET" : fd.get("formaEntrega") === "CAJA" ? "CAJA" : undefined,
     metodoPago: verPrecios ? String(fd.get("metodoPago") ?? "").trim() || null : undefined,
     total: verPrecios ? String(fd.get("total") ?? "").trim() || null : undefined,
     senia: verPrecios ? String(fd.get("senia") ?? "").trim() || null : undefined,

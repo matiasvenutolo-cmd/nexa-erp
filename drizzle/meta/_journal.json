@@ -134,6 +134,13 @@
       "when": 1795440105053,
       "tag": "0018_pedido_material_aviso",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796736706435,
+      "tag": "0019_entrega_pallet",
+      "breakpoints": true
     }
   ]
 }

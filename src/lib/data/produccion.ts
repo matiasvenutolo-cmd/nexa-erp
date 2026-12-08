@@ -310,9 +310,12 @@ export async function cerrarCiclo(cicloId: number, input: FinCicloInput): Promis
 
     // Las cajas completas de cada turno ya entraron al cerrar el turno: al
     // terminar entra lo que falta, con la última caja incompleta.
+    const ya0 = await piezasIngresadas(tx, cicloId);
+    if ((input.piezasEntregadas ?? 0) - ya0 < 0) throw new ErrorStock(`Ya entraron ${ya0} piezas al stock en los cierres de turno: las piezas a stock no pueden ser menos.`);
+    // Lo que falta de los pedidos palletizados va en pallet; el resto, en cajas.
+    await armarPallets(tx, { cicloId, piezas: (input.piezasEntregadas ?? 0) - ya0, usuarioId: input.usuarioId });
     const ya = await piezasIngresadas(tx, cicloId);
     const aIngresar = (input.piezasEntregadas ?? 0) - ya;
-    if (aIngresar < 0) throw new ErrorStock(`Ya entraron ${ya} piezas al stock en los cierres de turno: las piezas a stock no pueden ser menos.`);
     if (ciclo.productoId != null && aIngresar > 0) {
       await ingresarAStock(tx, { depositoId, productoId: ciclo.productoId, partidaId: ciclo.partidaId, cicloId, piezas: aIngresar, usuarioId: input.usuarioId, motivo: `Producción #${cicloId}${numeroPartida != null ? ` · partida ${numeroPartida}` : ""}` });
     }
@@ -456,25 +459,84 @@ async function ingresarAStock(tx: Tx, input: { depositoId: number; productoId: n
 }
 
 /**
+ * Pedidos palletizados (08/12/2026): de las piezas buenas que entran a stock,
+ * primero se completa lo asignado a cada pedido palletizado de la producción
+ * (en el orden de prioridad), como un pallet de ese pedido: cantidad exacta,
+ * sin caja ni etiqueta, atado al renglón del pedido y a la partida. El resto va
+ * en cajas como siempre. Los accesorios no se palletizan (van en bulto).
+ * Devuelve cuántas piezas quedaron en pallet.
+ */
+export async function armarPallets(tx: Tx, input: { cicloId: number; piezas: number; turnoId?: number | null; usuarioId: number }): Promise<number> {
+  if (input.piezas <= 0) return 0;
+  const [c] = await tx.select().from(cicloProduccion).where(eq(cicloProduccion.id, input.cicloId));
+  if (!c?.productoId || !c.partidaId) return 0;
+  const [prod] = await tx.select({ esAccesorio: producto.esAccesorio, codigo: producto.codigo }).from(producto).where(eq(producto.id, c.productoId));
+  if (!prod || prod.esAccesorio) return 0;
+  const demanda = await tx
+    .select({ pedidoId: pedido.id, lineaId: pedidoLinea.id, asignada: cicloPedido.cantidadAsignada })
+    .from(cicloPedido)
+    .innerJoin(pedido, eq(cicloPedido.pedidoId, pedido.id))
+    .innerJoin(pedidoLinea, and(eq(pedidoLinea.pedidoId, pedido.id), eq(pedidoLinea.productoId, c.productoId)))
+    .where(and(eq(cicloPedido.cicloId, c.id), eq(pedido.formaEntrega, "PALLET")))
+    .orderBy(...ordenPrioridad);
+  if (demanda.length === 0) return 0;
+  const ya = await tx
+    .select({ lineaId: caja.pedidoLineaId, n: sql<number>`coalesce(sum(${caja.cantidad}), 0)`.mapWith(Number) })
+    .from(caja)
+    .where(and(eq(caja.cicloId, c.id), eq(caja.esPallet, true)))
+    .groupBy(caja.pedidoLineaId);
+  const [part] = await tx.select({ anio: partida.anio, numero: partida.numero, nexa: partidaNexaSql }).from(partida).where(eq(partida.id, c.partidaId));
+  const depositoId = (await tx.select({ id: deposito.id }).from(deposito).where(eq(deposito.nombre, "NEXA")))[0].id;
+  let resto = input.piezas;
+  let puestas = 0;
+  for (const d of demanda) {
+    if (resto <= 0) break;
+    const falta = d.asignada - (ya.find((x) => x.lineaId === d.lineaId)?.n ?? 0);
+    const toma = Math.min(resto, falta);
+    if (toma <= 0) continue;
+    await ingresarAStock(tx, { depositoId, productoId: c.productoId, partidaId: c.partidaId, cicloId: c.id, piezas: toma, usuarioId: input.usuarioId, motivo: `Producción #${c.id} · partida ${part?.nexa ?? "—"} · ${toma} piezas en pallet para el pedido #${d.pedidoId}` });
+    const [{ ultimo }] = await tx.select({ ultimo: sql<number>`coalesce(max(${caja.numeroCaja}), 0)`.mapWith(Number) }).from(caja).where(eq(caja.partidaId, c.partidaId));
+    await tx.insert(caja).values({
+      partidaId: c.partidaId,
+      productoId: c.productoId,
+      cicloId: c.id,
+      turnoId: input.turnoId ?? null,
+      numeroCaja: ultimo + 1,
+      cantidad: toma,
+      codigoBarra: codigoCaja(part.anio, part.numero, ultimo + 1),
+      codigoEtiqueta: null,
+      esPallet: true,
+      pedidoLineaId: d.lineaId,
+      fecha: hoyISO(),
+    });
+    resto -= toma;
+    puestas += toma;
+  }
+  return puestas;
+}
+
+/**
  * Al cerrar un turno (reunión 10/11/2026): las cajas completas con las piezas
  * buenas acumuladas entran a stock y quedan listas para imprimir su etiqueta.
  * Lo que no completa una caja queda como caja abierta para el turno siguiente.
  * Los accesorios (sin piezas por caja) entran al terminar la producción.
  * Devuelve cuántas cajas se cerraron.
  */
-export async function cerrarCajasDelTurno(tx: Tx, input: { cicloId: number; turnoId: number; usuarioId: number }): Promise<number> {
+export async function cerrarCajasDelTurno(tx: Tx, input: { cicloId: number; turnoId: number; usuarioId: number }): Promise<{ cajas: number; enPallet: number }> {
   const [c] = await tx.select().from(cicloProduccion).where(eq(cicloProduccion.id, input.cicloId));
-  if (!c?.productoId || !c.partidaId) return 0;
+  if (!c?.productoId || !c.partidaId) return { cajas: 0, enPallet: 0 };
   const [prod] = await tx.select({ esAccesorio: producto.esAccesorio, unidadesPorCaja: producto.unidadesPorCaja, kg: producto.kgPorUnidad }).from(producto).where(eq(producto.id, c.productoId));
   const [param] = await tx.select({ valor: parametro.valor }).from(parametro).where(eq(parametro.clave, PARAMETROS.UNIDADES_POR_CAJA_PISOS));
   const porCaja = unidadesPorCaja(prod, { unidades_por_caja_pisos: Number(param?.valor ?? 0) });
-  if (!porCaja || porCaja <= 0) return 0;
+  if (!porCaja || porCaja <= 0) return { cajas: 0, enPallet: 0 };
   const kgPieza = prod.kg != null && Number(prod.kg) > 0 ? Number(prod.kg) : null;
   const turnos = await tx.select({ piezas: turnoProduccion.piezas, descarteKg: turnoProduccion.descarteKg }).from(turnoProduccion).where(and(eq(turnoProduccion.cicloId, c.id), eq(turnoProduccion.estado, "CERRADO")));
   const buenas = turnos.reduce((t, x) => t + Math.max(0, (x.piezas ?? 0) - (kgPieza ? Math.round(Number(x.descarteKg ?? 0) / kgPieza) : 0)), 0);
+  // Primero lo de los pedidos palletizados; con el resto, cajas completas.
+  const enPallet = await armarPallets(tx, { cicloId: c.id, piezas: buenas - (await piezasIngresadas(tx, c.id)), turnoId: input.turnoId, usuarioId: input.usuarioId });
   const libres = buenas - (await piezasIngresadas(tx, c.id));
   const cajas = Math.floor(libres / porCaja);
-  if (cajas <= 0) return 0;
+  if (cajas <= 0) return { cajas: 0, enPallet };
   const [part] = await tx.select({ numero: partidaNexaSql }).from(partida).where(eq(partida.id, c.partidaId));
   await ingresarAStock(tx, {
     // Dentro de la transacción: nunca una consulta por fuera (se traba).
@@ -487,7 +549,7 @@ export async function cerrarCajasDelTurno(tx: Tx, input: { cicloId: number; turn
     motivo: `Producción #${c.id} · cierre de turno · partida ${part?.numero ?? "—"} · ${cajas} cajas`,
   });
   await generarCajas(tx, { cicloId: c.id, partidaId: c.partidaId, productoId: c.productoId, piezas: cajas * porCaja, turnoId: input.turnoId });
-  return cajas;
+  return { cajas, enPallet };
 }
 
 export async function generarCajas(tx: Tx, input: { cicloId: number; partidaId: number; productoId: number; piezas: number; turnoId?: number | null }) {
@@ -773,7 +835,8 @@ export async function etiquetasDe(filtro: { turnoId?: number; cicloId?: number; 
     .innerJoin(partida, eq(caja.partidaId, partida.id))
     .leftJoin(turnoProduccion, eq(caja.turnoId, turnoProduccion.id))
     .leftJoin(usuario, eq(turnoProduccion.operarioId, usuario.id))
-    .where(cond)
+    // Los pallets no llevan etiqueta (08/12/2026).
+    .where(and(cond, eq(caja.esPallet, false)))
     .orderBy(asc(caja.numeroCaja));
   return filas;
 }
@@ -809,6 +872,7 @@ export async function produccionesConCajas(filtro: { desde: string; hasta: strin
     .where(
       and(
         sql`${caja.fecha} between ${filtro.desde} and ${filtro.hasta}`,
+        eq(caja.esPallet, false),
         texto ? sql`lower(${producto.codigo} || ' ' || ${producto.descripcion} || ' ' || coalesce(${color.nombre}, '')) like ${`%${texto}%`}` : undefined,
       ),
     )

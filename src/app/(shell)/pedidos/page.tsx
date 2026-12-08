@@ -141,6 +141,7 @@ export default async function PedidosPage({
                     <div className="text-xs text-foreground-muted">
                       #{p.id}
                       {p.numeroOrden && !p.numeroOrden.startsWith("IMPORT-") ? ` · N° ${p.numeroOrden}` : ""}
+                      {p.formaEntrega === "PALLET" && <span className="badge-estado badge-naranja ml-1.5 px-1.5 py-0 text-[10px]">Palletizado</span>}
                     </div>
                   </td>
                   <td className="whitespace-nowrap text-foreground-muted">{fmtFecha(p.fechaPedido)}</td>

@@ -8,6 +8,7 @@ import { puedeCrearProducto } from "@/lib/auth/permisos";
 import { verPrecios as verPreciosDe } from "@/lib/vista";
 import { FormularioPedido } from "./formulario-pedido";
 import { MOTIVOS_PRIORIDAD, NIVELES_PRIORIDAD } from "@/lib/data/pedidos";
+import { obtenerParametros } from "@/lib/data/parametros";
 
 export default async function NuevoPedidoPage() {
   const [usuario, clientes, productos, proveedores, colores] = await Promise.all([
@@ -35,6 +36,7 @@ export default async function NuevoPedidoPage() {
         puedeCrearProducto={puedeCrearProducto(usuario.rol)}
         niveles={NIVELES_PRIORIDAD}
         motivos={MOTIVOS_PRIORIDAD}
+        palletMinimo={(await obtenerParametros()).pallet_minimo_baldosas}
       />
     </div>
   );

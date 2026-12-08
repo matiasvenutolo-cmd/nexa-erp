@@ -18,6 +18,10 @@ import { db } from "@/lib/db/client";
 import { alias } from "drizzle-orm/pg-core";
 import {
   cicloProduccion,
+  cicloPedido,
+  cliente,
+  pedido,
+  tandaPedido,
   color,
   caja,
   movimiento,
@@ -143,6 +147,31 @@ export async function colaDeMaquina(inyectora: string) {
     .limit(10);
 }
 
+/**
+ * Pedidos palletizados de una producción o de una tanda (08/12/2026): cuántas
+ * piezas van en pallet y para quién, para que el operario no las encaje.
+ */
+async function palletsDe(filtro: { cicloId?: number; tandaIds?: number[] }) {
+  if (filtro.cicloId) {
+    const filas = await db
+      .select({ pedidoId: pedido.id, cliente: cliente.nombre, piezas: cicloPedido.cantidadAsignada })
+      .from(cicloPedido)
+      .innerJoin(pedido, eq(cicloPedido.pedidoId, pedido.id))
+      .innerJoin(cliente, eq(pedido.clienteId, cliente.id))
+      .where(and(eq(cicloPedido.cicloId, filtro.cicloId), eq(pedido.formaEntrega, "PALLET")));
+    const [{ hechas }] = await db.select({ hechas: sql<number>`coalesce(sum(${caja.cantidad}), 0)`.mapWith(Number) }).from(caja).where(and(eq(caja.cicloId, filtro.cicloId), eq(caja.esPallet, true)));
+    return { pedidos: filas, hechas };
+  }
+  if (!filtro.tandaIds?.length) return { pedidos: [], hechas: 0 };
+  const filas = await db
+    .select({ tandaId: tandaPedido.tandaId, pedidoId: pedido.id, cliente: cliente.nombre, piezas: tandaPedido.cantidad })
+    .from(tandaPedido)
+    .innerJoin(pedido, eq(tandaPedido.pedidoId, pedido.id))
+    .innerJoin(cliente, eq(pedido.clienteId, cliente.id))
+    .where(and(inArray(tandaPedido.tandaId, filtro.tandaIds), eq(pedido.formaEntrega, "PALLET")));
+  return { pedidos: filas, hechas: 0 };
+}
+
 /** Todo lo que necesita ver el operario de una inyectora. */
 export async function vistaTaller(inyectora: string) {
   const iny = num(inyectora);
@@ -177,6 +206,7 @@ export async function vistaTaller(inyectora: string) {
   const proxima = asignadas[0] ?? null;
   const recetasAsignadas = await recetasDe(asignadas.map((a) => a.productoId));
   const hoy = hoyISO();
+  const palletsCola = await palletsDe({ tandaIds: asignadas.map((a) => a.id) });
   const asignadasConReceta = asignadas.map((a) => {
     const rs = recetasAsignadas.get(a.productoId) ?? {};
     const deLaReceta = new Set([...(rs.REGIMEN?.items ?? []), ...(rs.ARRANQUE?.items ?? [])].map((i) => i.materiaPrimaId));
@@ -191,6 +221,7 @@ export async function vistaTaller(inyectora: string) {
       receta: rs.REGIMEN ?? null,
       sePuedeArrancar: !a.fecha || a.fecha <= hoy,
       enPie: armarPie(retiros.filter((r) => r.cicloId == null && r.productoPrevistoId === a.productoId), presentaciones),
+      enPallet: palletsCola.pedidos.filter((p) => "tandaId" in p && p.tandaId === a.id).map((p) => ({ cliente: p.cliente, pedidoId: p.pedidoId, piezas: p.piezas })),
       restoAnterior: resto.filter((m) => deLaReceta.has(m.materiaPrimaId)),
       restoAjeno: resto.filter((m) => !deLaReceta.has(m.materiaPrimaId)),
     };
@@ -207,6 +238,7 @@ export async function vistaTaller(inyectora: string) {
   if (!prod) return { inyectora: iny, produccion: null, pie, proxima, asignadas: asignadasConReceta, ultimaTerminada: terminada && terminada.cajas > 0 ? terminada : null } as const;
 
   const c = prod.ciclo;
+  const palletsCiclo = await palletsDe({ cicloId: c.id });
   const [turnos, recetas, novedades, cargasTolva, sobrantes, tandaRow] = await Promise.all([
     db
       .select({ t: turnoProduccion, usuarioNombre: usuario.nombre })
@@ -298,6 +330,8 @@ export async function vistaTaller(inyectora: string) {
       // La limpieza del inyector no cuenta como carga de la receta.
       hayCargas: cargasTolva.some((x) => !x.motivo?.startsWith(MOTIVO_LIMPIEZA)),
       cambioDeProducto: anteriorProducto !== c.productoId,
+      enPallet: palletsCiclo.pedidos.map((p) => ({ cliente: p.cliente, pedidoId: p.pedidoId, piezas: p.piezas })),
+      piezasEnPallet: palletsCiclo.hechas,
       ultimaCarga: cargasTolva.reduce<Date | null>((m, x) => (!m || x.fecha > m ? x.fecha : m), null),
       tolvaEstimadaKg,
       descartePiezas: kgPorUnidad ? Math.round(Number(c.descarteKg ?? 0) / kgPorUnidad) : 0,
@@ -636,8 +670,8 @@ async function cerrarTurnoTx(tx: Tx, actor: Actor, input: CerrarTurnoInput) {
     await tx.insert(novedadMaquina).values({ cicloId: c.id, turnoId: t.id, inyectora: num(c.inyectora), tipo: "INTERRUPCION", motivo: interrupcion, detalle: input.observaciones?.trim() || null, usuarioId: actor.id });
   }
   // Las cajas completas del turno entran a stock y quedan para imprimir.
-  const cajas = await cerrarCajasDelTurno(tx, { cicloId: c.id, turnoId: t.id, usuarioId: actor.id });
-  return { piezas, cajas, turnoId: t.id } as const;
+  const { cajas, enPallet } = await cerrarCajasDelTurno(tx, { cicloId: c.id, turnoId: t.id, usuarioId: actor.id });
+  return { piezas, cajas, enPallet, turnoId: t.id } as const;
 }
 
 /** Texto con el material que queda: «A pie de máquina: …; en tolva: …». */
@@ -649,11 +683,11 @@ async function fotoMaterial(cicloId: number): Promise<string | null> {
   return `A pie de máquina: ${t(v.pie)}. En tolva: ${t(v.produccion?.tolva ?? [])}.`;
 }
 
-export async function cerrarTurno(actor: Actor, input: CerrarTurnoInput): Promise<Resultado & { piezas?: number | null; cajas?: number; turnoId?: number }> {
+export async function cerrarTurno(actor: Actor, input: CerrarTurnoInput): Promise<Resultado & { piezas?: number | null; cajas?: number; enPallet?: number; turnoId?: number }> {
   if (!puedeOperarTaller(actor.rol)) return { error: "No tenés permiso para operar la máquina." };
   const foto = await fotoMaterial(input.cicloId);
   const r = await db.transaction((tx) => cerrarTurnoTx(tx, actor, { ...input, materialAlCierre: input.materialAlCierre ?? foto }));
-  return "error" in r ? { error: r.error } : { piezas: r.piezas, cajas: r.cajas, turnoId: r.turnoId };
+  return "error" in r ? { error: r.error } : { piezas: r.piezas, cajas: r.cajas, enPallet: r.enPallet, turnoId: r.turnoId };
 }
 
 /**
@@ -676,7 +710,7 @@ export async function cerrarProduccionTaller(
     /** Material mezclado que se baja de la tolva al terminar (va al depósito con su código). */
     sobrante?: { materiaPrimaDestinoId: number; kg: number } | null;
   },
-): Promise<Resultado & { piezasAStock?: number; cajas?: number }> {
+): Promise<Resultado & { piezasAStock?: number; cajas?: number; enPallet?: number }> {
   if (!puedeOperarTaller(actor.rol)) return { error: "No tenés permiso para operar la máquina." };
   const [c0] = await db.select().from(cicloProduccion).where(eq(cicloProduccion.id, input.cicloId));
   if (!c0 || c0.fechaFin) return { error: "La producción ya está cerrada." };
@@ -728,8 +762,9 @@ export async function cerrarProduccionTaller(
     usuarioId: actor.id,
   });
   if (r.error) return r;
-  const [{ cajas }] = await db.select({ cajas: sql<number>`count(*)`.mapWith(Number) }).from(caja).where(eq(caja.cicloId, c.id));
-  return { piezasAStock: aStock, cajas };
+  const [{ cajas }] = await db.select({ cajas: sql<number>`count(*)`.mapWith(Number) }).from(caja).where(and(eq(caja.cicloId, c.id), eq(caja.esPallet, false)));
+  const [{ enPallet }] = await db.select({ enPallet: sql<number>`coalesce(sum(${caja.cantidad}), 0)`.mapWith(Number) }).from(caja).where(and(eq(caja.cicloId, c.id), eq(caja.esPallet, true)));
+  return { piezasAStock: aStock, cajas, enPallet };
 }
 
 /** El turno abierto de una producción, si hay. */

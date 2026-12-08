@@ -20,6 +20,8 @@ import {
   deposito,
   tanda,
   tandaPedido,
+  caja,
+  parametro,
 } from "@/lib/db/schema";
 import { claveColor, pareceMulticolor, resolverColorLibre } from "@/lib/catalogo-normalizacion";
 import { etiquetaTipo } from "@/lib/etiquetas";
@@ -36,6 +38,7 @@ export type FilaPedido = {
   fechaEntregaPactada: string | null;
   estado: (typeof pedido.$inferSelect)["estado"];
   prioridad: number;
+  formaEntrega: "CAJA" | "PALLET";
   total: string | null;
   lineas: number;
   /** Armado en parte: el despacho listo no cubre todo lo pedido. */
@@ -57,6 +60,7 @@ export async function listarPedidos(
       fechaEntregaPactada: pedido.fechaEntregaPactada,
       estado: pedido.estado,
       prioridad: pedido.prioridad,
+      formaEntrega: pedido.formaEntrega,
       total: pedido.total,
       lineas: sql<number>`count(${pedidoLinea.id})`.mapWith(Number),
       parcial: sql<boolean>`coalesce(sum(${pedidoLinea.unidadesArmadas}), 0) < coalesce(sum(${pedidoLinea.unidadesPedidas}), 0)`,
@@ -153,6 +157,24 @@ export async function coberturaPorLinea(productoIds?: number[]): Promise<Map<num
     const a = Math.min(armadoPorLinea.get(l.lineaId) ?? 0, l.pendiente);
     libre.set(l.productoId!, (libre.get(l.productoId!) ?? 0) - a);
     res.set(l.lineaId, { pendiente: l.pendiente, cubierto: a, faltaProducir: 0 });
+  }
+  // 1b) los pallets ya producidos son de su pedido (08/12/2026): no van al
+  //     pozo común. Cuenta lo que todavía no se armó en un despacho.
+  const pallets = await db
+    .select({
+      lineaId: caja.pedidoLineaId,
+      libre: sql<number>`coalesce(sum("caja"."cantidad" - coalesce((select sum(pq.cantidad) from piqueo pq inner join despacho dd on dd.id = pq.despacho_id where pq.caja_id = "caja"."id" and pq.tipo = 'ARMADO' and pq.con_alerta = false and dd.estado <> 'ANULADO'), 0)), 0)`.mapWith(Number),
+    })
+    .from(caja)
+    .where(and(eq(caja.esPallet, true), sql`${caja.estado} <> 'BAJA'`, inArray(caja.pedidoLineaId, lineas.map((l) => l.lineaId).length ? lineas.map((l) => l.lineaId) : [-1])))
+    .groupBy(caja.pedidoLineaId);
+  for (const p of pallets) {
+    const l = lineas.find((x) => x.lineaId === p.lineaId);
+    const r = l ? res.get(l.lineaId) : undefined;
+    if (!l || !r || p.libre <= 0) continue;
+    const toma = Math.min(p.libre, l.pendiente - r.cubierto);
+    libre.set(l.productoId!, (libre.get(l.productoId!) ?? 0) - toma);
+    r.cubierto += toma;
   }
   // 2) el resto, por prioridad
   for (const l of lineas) {
@@ -306,6 +328,8 @@ export type NuevoPedidoInput = {
   domicilioEntrega: string | null;
   modoEntrega: string | null;
   requiereColocacion: boolean;
+  /** En cajas o palletizado: obligatorio al cargar el pedido (08/12/2026). */
+  formaEntrega?: "CAJA" | "PALLET" | null;
   metodoPago: string | null;
   total: string | null;
   senia: string | null;
@@ -319,6 +343,22 @@ export type NuevoPedidoInput = {
   /** Clave del formulario: un doble envío devuelve el pedido ya creado. */
   token?: string | null;
 };
+
+/**
+ * Palletizado sólo desde cierta cantidad de baldosas (parámetro
+ * «pallet_minimo_baldosas», 200 al arrancar): con pocas baldosas va en cajas.
+ * Los accesorios no cuentan (no se embalan en cajas de todos modos).
+ */
+export async function validarFormaEntrega(forma: "CAJA" | "PALLET", lineas: { productoId: number | null; unidadesPedidas: number }[]): Promise<string | null> {
+  if (forma !== "PALLET") return null;
+  const ids = lineas.map((l) => l.productoId).filter((x): x is number => x != null);
+  const prods = ids.length ? await db.select({ id: producto.id, esAccesorio: producto.esAccesorio }).from(producto).where(inArray(producto.id, ids)) : [];
+  const baldosas = lineas.reduce((t, l) => t + (prods.find((p) => p.id === l.productoId)?.esAccesorio === false ? l.unidadesPedidas : 0), 0);
+  const [par] = await db.select({ valor: parametro.valor }).from(parametro).where(eq(parametro.clave, "pallet_minimo_baldosas"));
+  const minimo = Number(par?.valor ?? 200);
+  if (baldosas < minimo) return `Para entregar palletizado hacen falta al menos ${minimo} baldosas (este pedido tiene ${baldosas}): va en cajas.`;
+  return null;
+}
 
 /** Sin fecha comprometida, la entrega se fija una semana después del pedido. */
 export function entregaPorDefecto(fechaPedido: string): string {
@@ -345,6 +385,10 @@ export async function crearPedido(input: NuevoPedidoInput): Promise<{ id: number
   if (input.lineas.some((l) => !Number.isInteger(l.unidadesPedidas) || l.unidadesPedidas <= 0)) {
     return { error: "Cada ítem tiene que tener una cantidad mayor que cero." };
   }
+  // El formulario la exige; los importadores y procesos internos cargan «en cajas».
+  const formaEntrega = input.formaEntrega ?? "CAJA";
+  const errForma = await validarFormaEntrega(formaEntrega, input.lineas);
+  if (errForma) return { error: errForma };
   const prioridad = input.prioridad ?? 0;
   if (!NIVELES_PRIORIDAD.some((n) => n.valor === prioridad)) return { error: "Nivel de prioridad inválido." };
   if (prioridad !== 0 && !input.motivoPrioridad?.trim()) return { error: "Indicá el motivo de la prioridad (queda registrado)." };
@@ -383,6 +427,7 @@ export async function crearPedido(input: NuevoPedidoInput): Promise<{ id: number
         domicilioEntrega: input.domicilioEntrega,
         modoEntrega: input.modoEntrega,
         requiereColocacion: input.requiereColocacion,
+        formaEntrega,
         metodoPago: input.metodoPago,
         total: input.total,
         senia: input.senia,
@@ -643,6 +688,8 @@ export type EdicionPedidoInput = {
   domicilioEntrega: string | null;
   modoEntrega: string | null;
   requiereColocacion: boolean;
+  /** undefined = no se cambia. */
+  formaEntrega?: "CAJA" | "PALLET";
   // Precios: undefined = "no toques esta columna" (quien no ve precios no
   // puede fijarlos), distinto de null = "bórrala".
   metodoPago?: string | null;
@@ -661,6 +708,16 @@ export async function editarPedido(pedidoId: number, input: EdicionPedidoInput):
   if (input.numeroOrden && input.numeroOrden !== actual.numeroOrden) {
     const [ya] = await db.select({ id: pedido.id }).from(pedido).where(eq(pedido.numeroOrden, input.numeroOrden));
     if (ya) return { error: `Ya existe el pedido #${ya.id} con el N° de orden ${input.numeroOrden}.` };
+  }
+
+  if (input.formaEntrega && input.formaEntrega !== actual.formaEntrega) {
+    const lineas = await db.select({ id: pedidoLinea.id, productoId: pedidoLinea.productoId, unidadesPedidas: pedidoLinea.unidadesPedidas }).from(pedidoLinea).where(eq(pedidoLinea.pedidoId, pedidoId));
+    const err = await validarFormaEntrega(input.formaEntrega, lineas);
+    if (err) return { error: err };
+    if (input.formaEntrega === "CAJA" && lineas.length) {
+      const [p] = await db.select({ n: sql<number>`count(*)`.mapWith(Number) }).from(caja).where(and(eq(caja.esPallet, true), inArray(caja.pedidoLineaId, lineas.map((l) => l.id))));
+      if (p.n > 0) return { error: "Este pedido ya tiene piezas producidas en pallet: no se puede pasar a cajas." };
+    }
   }
 
   await db.update(pedido).set(input).where(eq(pedido.id, pedidoId));
@@ -852,4 +909,22 @@ export async function archivarPedido(actor: Actor, pedidoId: number, motivo: str
     ]);
     return {};
   });
+}
+
+/**
+ * Pallets producidos para un pedido palletizado (08/12/2026): cantidad,
+ * partida y si ya salió. Sin etiqueta, pero con la misma trazabilidad que una
+ * caja (partida → pallet → despacho → cliente).
+ */
+export async function palletsDelPedido(pedidoId: number) {
+  const { partidaNexaSql } = await import("@/lib/data/partida-sql");
+  const { partida } = await import("@/lib/db/schema");
+  return db
+    .select({ id: caja.id, codigo: caja.codigoBarra, cantidad: caja.cantidad, estado: caja.estado, fecha: caja.fecha, partida: partidaNexaSql, productoCodigo: producto.codigo })
+    .from(caja)
+    .innerJoin(pedidoLinea, eq(caja.pedidoLineaId, pedidoLinea.id))
+    .innerJoin(producto, eq(caja.productoId, producto.id))
+    .innerJoin(partida, eq(caja.partidaId, partida.id))
+    .where(and(eq(caja.esPallet, true), eq(pedidoLinea.pedidoId, pedidoId)))
+    .orderBy(caja.fecha, caja.id);
 }

@@ -95,6 +95,7 @@ export function FormularioPedido({
   puedeCrearProducto,
   niveles,
   motivos,
+  palletMinimo,
 }: {
   clientes: { id: number; nombre: string; telefono: string | null; domicilio: string | null }[];
   colores: ColorRegistrado[];
@@ -104,6 +105,8 @@ export function FormularioPedido({
   puedeCrearProducto: boolean;
   niveles: readonly { valor: number; etiqueta: string }[];
   motivos: readonly string[];
+  /** Mínimo de baldosas para palletizar (parámetro). */
+  palletMinimo: number;
 }) {
   const [state, formAction, pendiente] = useActionState<FormState, FormData>(crearPedidoAction, {});
   const hoy = hoyISO();
@@ -132,6 +135,8 @@ export function FormularioPedido({
   };
   const [filas, setFilas] = useState<Fila[]>([filaVacia()]);
   const [requiereColocacion, setRequiereColocacion] = useState(false);
+  // En cajas o palletizado: obligatorio (pedido del cliente, 08/12/2026).
+  const [formaEntrega, setFormaEntrega] = useState<"" | "CAJA" | "PALLET">("");
 
   const upd = (key: number, patch: Partial<Fila>) =>
     setFilas((xs) => xs.map((x) => (x.key === key ? { ...x, ...patch } : x)));
@@ -150,6 +155,9 @@ export function FormularioPedido({
       }),
     [filas, productos],
   );
+
+  const baldosas = filasResueltas.reduce((t, r) => t + (r.grupo.esPiso ? r.cantidad : 0), 0);
+  const palletPosible = baldosas >= palletMinimo;
 
   const lineasJson = JSON.stringify(
     filasResueltas
@@ -310,6 +318,31 @@ export function FormularioPedido({
               Requiere servicio de colocación
               <input type="hidden" name="requiereColocacion" value={requiereColocacion ? "1" : "0"} />
             </label>
+          </div>
+          <div className="mt-3">
+            <span className="mb-1 block text-sm text-foreground-muted">¿Cómo se entrega? *</span>
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  { valor: "CAJA", label: "En cajas", ayuda: "Cajas cerradas con etiqueta" },
+                  { valor: "PALLET", label: "Palletizado", ayuda: palletPosible ? "Baldosas sueltas en pallet, sin cajas" : `Desde ${palletMinimo} baldosas` },
+                ] as const
+              ).map((o) => (
+                <label
+                  key={o.valor}
+                  className={`flex cursor-pointer flex-col rounded-lg border px-4 py-2 text-sm ${formaEntrega === o.valor ? "border-accent bg-accent-soft" : "border-border"} ${o.valor === "PALLET" && !palletPosible ? "cursor-not-allowed opacity-50" : ""}`}
+                >
+                  <span className="flex items-center gap-2 font-semibold">
+                    <input type="radio" name="formaEntrega" value={o.valor} required checked={formaEntrega === o.valor} disabled={o.valor === "PALLET" && !palletPosible} onChange={() => setFormaEntrega(o.valor)} />
+                    {o.label}
+                  </span>
+                  <span className="text-xs text-foreground-muted">{o.ayuda}</span>
+                </label>
+              ))}
+            </div>
+            {formaEntrega === "PALLET" && !palletPosible && (
+              <p className="mt-1 text-xs font-semibold text-[var(--estado-critico-fg)]">Con {baldosas} baldosas no se puede palletizar (mínimo {palletMinimo}): elegí «En cajas».</p>
+            )}
           </div>
         </Bloque>
 

@@ -171,7 +171,7 @@ async function salidas(condicion: ReturnType<typeof and>): Promise<Destino[]> {
 async function cajasDePartidas(partidaIds: number[]) {
   if (partidaIds.length === 0) return [];
   return db
-    .select({ id: caja.id, codigo: sql<string>`coalesce(${caja.codigoEtiqueta}, ${caja.codigoBarra})`, partidaId: caja.partidaId, cantidad: caja.cantidad, estado: caja.estado, fecha: caja.fecha })
+    .select({ id: caja.id, codigo: sql<string>`coalesce(${caja.codigoEtiqueta}, ${caja.codigoBarra})`, partidaId: caja.partidaId, cantidad: caja.cantidad, estado: caja.estado, fecha: caja.fecha, esPallet: caja.esPallet })
     .from(caja)
     .where(inArray(caja.partidaId, partidaIds))
     .orderBy(asc(caja.numeroCaja));

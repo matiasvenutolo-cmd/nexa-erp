@@ -57,6 +57,13 @@ export function FormularioEdicion({
             className="input"
           />
         </Campo>
+        <Campo label="Cómo se entrega">
+          {/* En cajas o palletizado (08/12/2026). Pasar a cajas no se puede si ya hay piezas en pallet. */}
+          <select name="formaEntrega" defaultValue={pedido.formaEntrega} className="input">
+            <option value="CAJA">En cajas</option>
+            <option value="PALLET">Palletizado</option>
+          </select>
+        </Campo>
         <Campo label="Modo de entrega">
           <select name="modoEntrega" defaultValue={pedido.modoEntrega ?? ""} className="input">
             <option value="">—</option>

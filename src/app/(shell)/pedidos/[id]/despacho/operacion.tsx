@@ -32,7 +32,7 @@ export function Piqueo({
   pedidoId: number;
   despachoId: number;
   etapa: "ARMADO" | "CONTROL_FINAL";
-  sugerencias: { codigo: string; detalle: string }[];
+  sugerencias: { codigo: string; detalle: string; pallet?: boolean }[];
 }) {
   const [state, action, pendiente] = useActionState<EstadoForm, FormData>(piquearAction, {});
   const ref = useRef<HTMLInputElement>(null);
@@ -96,10 +96,10 @@ export function Piqueo({
                   ref.current.focus();
                 }
               }}
-              className="mr-2 mt-1 inline-block rounded bg-surface-muted px-1.5 py-0.5 font-mono hover:text-foreground"
+              className={`mr-2 mt-1 inline-block rounded px-1.5 py-0.5 font-mono hover:text-foreground ${s.pallet ? "bg-accent-soft font-semibold text-brand-azul" : "bg-surface-muted"}`}
               title={s.detalle}
             >
-              {s.codigo}
+              {s.pallet ? `Pallet ${s.codigo}` : s.codigo}
             </button>
           ))}
         </div>

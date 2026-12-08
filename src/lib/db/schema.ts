@@ -151,6 +151,11 @@ export const estadoDespachoEnum = pgEnum("estado_despacho", ["ARMANDO", "CONTROL
 
 export const estadoReclamoEnum = pgEnum("estado_reclamo", ["ABIERTO", "EN_ANALISIS", "CERRADO"]);
 
+/** Cómo se entrega el pedido (pedido del cliente, 08/12/2026): en cajas o
+ *  palletizado. Se define al cargarlo porque cambiarlo a último momento obliga
+ *  a desarmar cajas. */
+export const formaEntregaEnum = pgEnum("forma_entrega", ["CAJA", "PALLET"]);
+
 export const tipoAvisoEnum = pgEnum("tipo_aviso", ["PEDIDO_LISTO", "RECLAMO_NUEVO", "INFORME_RECLAMO", "ERROR_INFORMADO", "PEDIDO_MODIFICADO", "PEDIDO_MATERIA_PRIMA", "CAMBIO_MATRIZ", "COMPRA_MP", "MATERIAL_PIE"]);
 
 /** Retiro de materia prima a pie de máquina: abierto mientras quede material
@@ -964,6 +969,11 @@ export const caja = pgTable(
      *  cajas de una misma partida con la misma cantidad lo comparten. */
     codigoEtiqueta: text("codigo_etiqueta"),
     estado: estadoCajaEnum("estado").notNull().default("EN_STOCK"),
+    /** Pallet de un pedido palletizado (08/12/2026): piezas sueltas, cantidad
+     *  variable, sin etiqueta; queda atado a su renglón del pedido y a su
+     *  partida, así la trazabilidad es la misma que la de una caja. */
+    esPallet: boolean("es_pallet").notNull().default(false),
+    pedidoLineaId: integer("pedido_linea_id"),
     fecha: date("fecha").notNull(),
     creadoEn: timestamp("creado_en", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1028,6 +1038,7 @@ export const pedido = pgTable(
     modoEntrega: text("modo_entrega"), // "Flete" | "Retiro en fábrica"
     transporte: text("transporte"),
     requiereColocacion: boolean("requiere_colocacion").notNull().default(false),
+    formaEntrega: formaEntregaEnum("forma_entrega").notNull().default("CAJA"),
 
     // Comercial — sólo visible de supervisor para arriba (src/lib/auth/permisos.ts)
     metodoPago: text("metodo_pago"),

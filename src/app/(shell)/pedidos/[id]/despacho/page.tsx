@@ -24,12 +24,14 @@ export default async function DespachoPage({ params }: { params: Promise<{ id: s
   const porLinea = (tipo: "ARMADO" | "CONTROL_FINAL", codigo: string | null) =>
     validos.filter((p) => p.tipo === tipo && p.productoCodigo === codigo).reduce((s, p) => s + p.cantidad, 0);
 
-  let sugerencias: { codigo: string; detalle: string }[] = [];
+  let sugerencias: { codigo: string; detalle: string; pallet?: boolean }[] = [];
   if (etapa === "ARMADO") {
     const conPendiente = lineas.filter((l) => l.productoId != null && l.pendiente > 0).map((l) => l.productoId!);
-    sugerencias = (await cajasDisponibles(conPendiente)).slice(0, 30).map((c) => ({
+    const lineaIds = lineas.filter((l) => l.productoId != null && l.pendiente > 0).map((l) => l.lineaId);
+    sugerencias = (await cajasDisponibles(conPendiente, lineaIds)).slice(0, 30).map((c) => ({
       codigo: c.codigo,
-      detalle: `${c.disponible} disponibles · partida ${c.partidaNumero}`,
+      detalle: `${c.esPallet ? "Pallet de este pedido · " : ""}${c.disponible} disponibles · partida ${c.partidaNumero}`,
+      pallet: c.esPallet,
     }));
   } else {
     const vistos = new Set<string>();
@@ -48,6 +50,11 @@ export default async function DespachoPage({ params }: { params: Promise<{ id: s
         <h1 className="mt-1 text-[1.6rem] leading-tight">
           {etapa === "ARMADO" ? "Armado de pedido" : "Despacho"} #{pedidoId} · {pedido.clienteNombre}
         </h1>
+        {pedido.formaEntrega === "PALLET" && (
+          <p className="aviso aviso-info mt-2 text-sm">
+            <b>Palletizado:</b> las baldosas van sueltas en pallet, sin cajas. Los pallets producidos para este pedido aparecen primero abajo: tocá el código y leelo con «Caja completa».
+          </p>
+        )}
         <div className="mt-2 flex flex-wrap gap-2 text-sm">
           <Paso hecho={etapa === "CONTROL_FINAL"} actual={etapa === "ARMADO"} texto="1. Armado de pedido y primer control" />
           <Paso hecho={false} actual={etapa === "CONTROL_FINAL"} texto="2. Segundo picking (control final) y despacho" />

@@ -12,6 +12,7 @@ import { registrarCambios, ultimasModificaciones, type Actor, type Resultado } f
 export const PARAMETROS = {
   SEMAFORO_MARGEN_BAJO: "semaforo_margen_bajo",
   UNIDADES_POR_CAJA_PISOS: "unidades_por_caja_pisos",
+  PALLET_MINIMO_BALDOSAS: "pallet_minimo_baldosas",
 } as const;
 
 /** Horarios por parámetro (minuta 15/10): reemplazados por los esquemas de
@@ -25,6 +26,7 @@ export type Parametros = Record<ClaveParametro, number>;
 const ETIQUETA: Record<ClaveParametro, string> = {
   semaforo_margen_bajo: "Margen del semáforo para \"Bajo\"",
   unidades_por_caja_pisos: "Unidades por caja de pisos",
+  pallet_minimo_baldosas: "Mínimo de baldosas para entregar palletizado",
 };
 
 export async function obtenerParametros(): Promise<Parametros> {

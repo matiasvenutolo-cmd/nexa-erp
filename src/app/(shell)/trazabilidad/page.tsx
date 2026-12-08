@@ -117,7 +117,7 @@ async function Resultado({ tipo, valor }: { tipo: Tipo; valor: string }) {
     if (!t) return sinResultado;
     return (
       <>
-        <Bloque titulo={`Caja ${t.caja.codigoBarra}`}>
+        <Bloque titulo={`${t.caja.esPallet ? "Pallet (sin etiqueta)" : "Caja"} ${t.caja.codigoBarra}`}>
           {t.caja.cantidad} unidades · {ESTADO_CAJA[t.caja.estado]} · {fmtFecha(t.caja.fecha)}
         </Bloque>
         <Destinos destinos={t.destinos} titulo="A quién se entregó" />
@@ -300,7 +300,7 @@ function Destinos({ destinos, titulo }: { destinos: Destino[]; titulo: string })
   );
 }
 
-function Cajas({ cajas }: { cajas: { id: number; codigo: string; cantidad: number; estado: string }[] }) {
+function Cajas({ cajas }: { cajas: { id: number; codigo: string; cantidad: number; estado: string; esPallet?: boolean }[] }) {
   if (cajas.length === 0) return null;
   return (
     <Bloque titulo={`Cajas (${cajas.length})`}>
@@ -308,6 +308,7 @@ function Cajas({ cajas }: { cajas: { id: number; codigo: string; cantidad: numbe
         {cajas.map((c) => (
           <Enlace key={c.id} tipo="caja" valor={c.codigo}>
             <span className="rounded bg-surface-muted px-2 py-0.5 font-mono text-xs">
+              {c.esPallet ? "Pallet " : ""}
               {c.codigo} · {c.cantidad} u. · {ESTADO_CAJA[c.estado]}
             </span>
           </Enlace>
