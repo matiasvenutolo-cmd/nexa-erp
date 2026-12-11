@@ -112,7 +112,12 @@ async function Pedidos({ pedidos, proveedores, gestiona }: { pedidos: FilaCompra
       {orden.map((c) => {
         const s = situacion.get(c.materiaPrimaId);
         return (
-          <article key={c.id} className={`panel ${c.urgente ? "border-2 border-[var(--estado-critico-fg)] bg-[var(--estado-critico-bg)]" : ""}`}>
+          <article
+            key={c.id}
+            className="panel"
+            // Estilo en línea: la clase .panel define borde y fondo y le gana a las utilidades.
+            style={c.urgente ? { border: "2px solid var(--estado-critico-fg)", background: "var(--estado-critico-bg)" } : undefined}
+          >
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <div className="text-base font-semibold">

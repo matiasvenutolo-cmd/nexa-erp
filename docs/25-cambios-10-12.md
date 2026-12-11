@@ -78,6 +78,30 @@ pasados (estaban en el depósito). Pruebas: `tests/cambios-10-12.test.ts`.
   hay resto.
 - «Revisado / OK» cuenta cajas y pallets por separado: «(1 pallet)».
 
+## Indicadores (primera versión)
+
+Menú «Indicadores» para Gerencia, Administración y Supervisión; los montos
+sólo para quien ve precios. Período: este mes, mes anterior, últimos 30 días
+o fechas a elección.
+
+- **Producción:** piezas, m², % de descarte, horas de máquina (de inicio a fin
+  de cada producción, con pausas) y piezas por hora; por producto y por
+  inyectora; rebarba, scrap y descarte en kg.
+- **Materia prima:** consumo real de cada material (lo que salió de la tolva)
+  contra lo que daría el peso por pieza, y su costo con el último precio por kg
+  cargado en Compras. Si falta el precio de algún material lo dice: el total no
+  está completo.
+- **Mano de obra:** turnos, horas y piezas por operario. Sin costo: el sistema
+  no tiene el costo de la hora.
+- **Pedidos:** ingresados, m², unidades pedidas y despachadas; monto con el
+  «total» del pedido cuando se cargó (hoy 3 de 10).
+
+## Instructivos
+
+`docs/entregables/NEXA - Instructivos por usuario.pdf` (fuente en
+`docs/entregables/fuentes/instructivos/`): David, Daniela y Carolina, paso a
+paso, con capturas de la copia local.
+
 ## Dónde se configuran los tipos de bolsa
 
 Administración → Configuración → «Master y dosificación» (presentaciones:
@@ -98,5 +122,11 @@ arma con esas presentaciones.
    prima pega el link? ¿O lo pega Compras? — Ignacio.
 5. **Conteo del 10/12:** ¿lo vuelven a cargar con los mismos números o hacen
    uno nuevo? — Daniela.
-6. **Datos de prueba:** se borran antes de arrancar la prueba, cuando manden el
+6. **Indicadores · mano de obra:** ¿qué costo por hora de operario usamos
+   (uno general o por persona)? Con eso se calcula el costo de mano de obra
+   por pieza. — Ignacio / Gerencia.
+7. **Indicadores · precios de venta:** los renglones del pedido no tienen
+   precio; ¿cargan el total del pedido siempre, o conviene traer los precios
+   del cotizador? — Ignacio.
+8. **Datos de prueba:** se borran antes de arrancar la prueba, cuando manden el
    stock inicial de materia prima. Confirmar fecha. — Ignacio.
