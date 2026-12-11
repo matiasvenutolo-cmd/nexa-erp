@@ -30,6 +30,7 @@ import {
   partida,
   presentacionMp,
   producto,
+  retiroMaquina,
   retiroMp,
   materiaPrima,
   tanda,
@@ -51,7 +52,7 @@ import { registrarSobrante } from "@/lib/data/maquina";
 import { nombreCortoMp } from "@/lib/codigos-mp";
 import { hoyISO } from "@/lib/format";
 import { INYECTORAS } from "@/lib/inyectoras";
-import { BOLSAS_MAX_POR_CARGA, aGramos, enBolsas, fmtPeso, fmtPresentacion, kgDe } from "@/lib/presentaciones";
+import { BOLSAS_MAX_POR_CARGA, aGramos, bolsasReales, fmtBolsasReales, fmtPeso, fmtPresentacion, kgDe, multiploDeReceta, type BolsasDe } from "@/lib/presentaciones";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 const EPS = 1e-6;
@@ -72,7 +73,16 @@ const num = (iny: string) => iny.replace(/[^0-9]/g, "");
 const sqlInyectora = (iny: string) => sql`regexp_replace(${cicloProduccion.inyectora}, '[^0-9]', '', 'g') = ${num(iny)}`;
 
 /** Material por material, con su equivalente en bolsas cuando hay presentación. */
-export type MaterialEnMaquina = { materiaPrimaId: number; nombre: string; esMaster: boolean; kg: number; bolsas: string | null };
+export type MaterialEnMaquina = {
+  materiaPrimaId: number;
+  nombre: string;
+  esMaster: boolean;
+  kg: number;
+  bolsas: string | null;
+  /** A pie de máquina (reunión 10/12/2026): las bolsas reales que se llevaron y lo suelto. */
+  enBolsas?: BolsasDe[];
+  sueltoKg?: number;
+};
 
 /** «12 bolsas de 25 kg + 0,3 kg» (función pura en src/lib/presentaciones.ts). */
 export { enBolsas } from "@/lib/presentaciones";
@@ -96,23 +106,33 @@ export function retirosDeProduccion(retiros: RetiroAbierto[], c: { id: number; p
   );
 }
 
-/** Material a pie de máquina por material, con su equivalente en bolsas. */
-function armarPie(retiros: RetiroAbierto[], presentaciones: Awaited<ReturnType<typeof listarPresentaciones>>): MaterialEnMaquina[] {
-  const pieMap = new Map<number, MaterialEnMaquina>();
-  const mpTipos = new Map<number, string>();
+/**
+ * Material a pie de máquina por material, con las bolsas reales (reunión
+ * 10/12/2026: «se entregaron 5 de 375 y el sistema mostraba 2 de 750 + 1 de
+ * 375»). Lo llevado en kilos se muestra suelto.
+ */
+function armarPie(retiros: RetiroAbierto[]): MaterialEnMaquina[] {
+  const porMp = new Map<number, { nombre: string; esMaster: boolean; lineas: Parameters<typeof bolsasReales>[0] }>();
   for (const r of retiros) {
     for (const l of r.lineas) {
       if (l.anulado || l.saldo.pie <= EPS) continue;
-      mpTipos.set(l.materiaPrimaId, l.materiaPrimaTipo);
-      const a = pieMap.get(l.materiaPrimaId) ?? { materiaPrimaId: l.materiaPrimaId, nombre: nombreCortoMp(l.materiaPrimaNombre), esMaster: l.materiaPrimaTipo === "MASTER", kg: 0, bolsas: null };
-      a.kg = (aGramos(a.kg) + aGramos(l.saldo.pie)) / 1000;
-      pieMap.set(l.materiaPrimaId, a);
+      const a = porMp.get(l.materiaPrimaId) ?? { nombre: nombreCortoMp(l.materiaPrimaNombre), esMaster: l.materiaPrimaTipo === "MASTER", lineas: [] };
+      a.lineas.push({ kg: l.saldo.pie, presentacionId: l.presentacionId, presentacion: l.presentacionNombre, kgPres: l.kgPresentacion });
+      porMp.set(l.materiaPrimaId, a);
     }
   }
-  return [...pieMap.values()].map((m) => ({
-    ...m,
-    bolsas: enBolsas(m.kg, presentacionesDe(presentaciones, { id: m.materiaPrimaId, tipo: mpTipos.get(m.materiaPrimaId) ?? "" })),
-  }));
+  return [...porMp.entries()].map(([materiaPrimaId, m]) => {
+    const real = bolsasReales(m.lineas);
+    return {
+      materiaPrimaId,
+      nombre: m.nombre,
+      esMaster: m.esMaster,
+      kg: m.lineas.reduce((t, l) => (aGramos(t) + aGramos(l.kg)) / 1000, 0),
+      bolsas: fmtBolsasReales(real),
+      enBolsas: real.bolsas,
+      sueltoKg: real.sueltoKg,
+    };
+  });
 }
 
 /**
@@ -194,11 +214,10 @@ export async function vistaTaller(inyectora: string) {
     .orderBy(desc(cicloProduccion.id))
     .limit(1);
 
-  const presentaciones = await listarPresentaciones();
   const retiros = await obtenerRetirosMaquina({ estado: "ABIERTO", inyectora: iny });
   // Con producción en curso, sólo el material de esa producción; sin ella,
   // todo lo que hay junto a la máquina.
-  const pie = armarPie(prod ? retirosDeProduccion(retiros, prod.ciclo) : retiros, presentaciones);
+  const pie = armarPie(prod ? retirosDeProduccion(retiros, prod.ciclo) : retiros);
 
   // Cola de la máquina: la arranca el operario. Para cada tanda, el material
   // que ya se le llevó a pie de máquina.
@@ -212,15 +231,12 @@ export async function vistaTaller(inyectora: string) {
     const deLaReceta = new Set([...(rs.REGIMEN?.items ?? []), ...(rs.ARRANQUE?.items ?? [])].map((i) => i.materiaPrimaId));
     // Lo que quedó de una producción anterior (reunión 20/11/2026): lo de la
     // receta pasa a esta tanda al arrancar; lo demás lo devuelve Materia prima.
-    const resto = armarPie(
-      retiros.filter((r) => r.cicloId != null && r.productoPrevistoId != null && r.productoPrevistoId !== a.productoId),
-      presentaciones,
-    );
+    const resto = armarPie(retiros.filter((r) => r.cicloId != null && r.productoPrevistoId != null && r.productoPrevistoId !== a.productoId));
     return {
       ...a,
       receta: rs.REGIMEN ?? null,
       sePuedeArrancar: !a.fecha || a.fecha <= hoy,
-      enPie: armarPie(retiros.filter((r) => r.cicloId == null && r.productoPrevistoId === a.productoId), presentaciones),
+      enPie: armarPie(retiros.filter((r) => r.cicloId == null && r.productoPrevistoId === a.productoId)),
       enPallet: palletsCola.pedidos.filter((p) => "tandaId" in p && p.tandaId === a.id).map((p) => ({ cliente: p.cliente, pedidoId: p.pedidoId, piezas: p.piezas })),
       restoAnterior: resto.filter((m) => deLaReceta.has(m.materiaPrimaId)),
       restoAjeno: resto.filter((m) => !deLaReceta.has(m.materiaPrimaId)),
@@ -230,7 +246,7 @@ export async function vistaTaller(inyectora: string) {
   const [terminada] = prod
     ? []
     : await db
-        .select({ cicloId: cicloProduccion.id, cajas: sql<number>`(select count(*) from caja where caja.ciclo_id = ${cicloProduccion.id})`.mapWith(Number) })
+        .select({ cicloId: cicloProduccion.id, cajas: sql<number>`(select count(*) from caja where caja.ciclo_id = ${cicloProduccion.id} and caja.es_pallet = false)`.mapWith(Number) })
         .from(cicloProduccion)
         .where(and(sqlInyectora(iny), sql`${cicloProduccion.fechaFin} > now() - interval '12 hours'`))
         .orderBy(desc(cicloProduccion.fechaFin))
@@ -466,21 +482,31 @@ export async function tomarTurno(actor: Actor, input: TomarTurnoInput): Promise<
 export type CargarRecetaInput = {
   cicloId: number;
   tipo: "REGIMEN" | "ARRANQUE";
-  /** Cantidades realmente cargadas, si difieren de la receta. */
-  ajustes?: { materiaPrimaId: number; presentacionId: number; cantidad: number }[] | null;
+  /**
+   * Lo que realmente se cargó, elegido de lo que hay a pie de máquina: bolsas
+   * de una presentación (`presentacionId` + `cantidad`) o material suelto en
+   * kilos (`presentacionId` null + `kg`: el remanente, reunión 10/12/2026).
+   */
+  ajustes?: { materiaPrimaId: number; presentacionId: number | null; cantidad?: number; kg?: number | null }[] | null;
   motivoExcepcion?: string | null;
   token?: string | null;
 };
 
+type ItemACargar = { materiaPrimaId: number; presentacionId: number | null; cantidad: number; kgPres: number; kg: number; nombre: string; presNombre: string };
+
 /**
- * Ejecuta la receta: por cada material, toma los kg del pie de máquina de esa
- * producción (líneas de retiro abiertas, primero las más viejas) y los pasa a
- * la tolva. Todo o nada: si falta material, no carga nada y lo explica.
- * Nunca descuenta del stock general: el material llega a pie de máquina sólo
- * por un retiro (Cambios en Producción, nov. 2026). La bolsa ya se leyó en el
- * retiro, así que acá no se lee.
+ * Ejecuta la carga: por cada material, toma los kg del pie de máquina de esa
+ * producción y los pasa a la tolva. Todo o nada: si falta material, no carga
+ * nada y lo explica. Nunca descuenta del stock general: el material llega a
+ * pie de máquina sólo por un retiro (Cambios en Producción, nov. 2026).
+ *
+ * Reunión 10/12/2026: la receta repetida (2 de copolímero y 2 de master con
+ * una receta de 1 y 1) no es una excepción; se compara en kilos por material,
+ * así da igual con qué bolsas se armó. Las bolsas salen primero de las líneas
+ * con esa misma bolsa; lo suelto, de lo llevado en kilos y después de una
+ * bolsa abierta.
  */
-export async function cargarReceta(actor: Actor, input: CargarRecetaInput): Promise<Resultado & { kg?: number; repetido?: boolean }> {
+export async function cargarReceta(actor: Actor, input: CargarRecetaInput): Promise<Resultado & { kg?: number; repetido?: boolean; cargas?: number | null }> {
   if (!puedeOperarTaller(actor.rol)) return { error: "No tenés permiso para operar la máquina." };
   const [c] = await db.select().from(cicloProduccion).where(eq(cicloProduccion.id, input.cicloId));
   if (!c || c.fechaFin) return { error: "No hay una producción en curso en esta máquina." };
@@ -489,41 +515,50 @@ export async function cargarReceta(actor: Actor, input: CargarRecetaInput): Prom
   const receta = (await recetasDe([c.productoId])).get(c.productoId)?.[input.tipo];
   if (!receta) return { error: input.tipo === "ARRANQUE" ? "Este producto no tiene receta de arranque." : "Este producto no tiene receta de carga: pedile al Encargado que la defina." };
 
-  let items = receta.items.map((i) => ({ materiaPrimaId: i.materiaPrimaId, presentacionId: i.presentacionId, cantidad: i.cantidad, kgPres: i.kgPresentacion, nombre: i.materiaPrimaNombre, presNombre: i.presentacionNombre }));
+  let items: ItemACargar[] = receta.items.map((i) => ({ materiaPrimaId: i.materiaPrimaId, presentacionId: i.presentacionId, cantidad: i.cantidad, kgPres: i.kgPresentacion, kg: kgDe(i.cantidad, i.kgPresentacion), nombre: i.materiaPrimaNombre, presNombre: i.presentacionNombre }));
   const planKg = new Map<number, number>();
   for (const i of receta.items) planKg.set(i.materiaPrimaId, (aGramos(planKg.get(i.materiaPrimaId) ?? 0) + aGramos(i.kg)) / 1000);
   let excepcion = false;
+  let multiplo: number | null = 1;
   if (input.ajustes && input.ajustes.length) {
-    const pres = await db.select().from(presentacionMp).where(inArray(presentacionMp.id, input.ajustes.map((a) => a.presentacionId)));
+    const presIds = input.ajustes.map((a) => a.presentacionId).filter((x): x is number => x != null);
+    const pres = presIds.length ? await db.select().from(presentacionMp).where(inArray(presentacionMp.id, presIds)) : [];
     const mps = await db.select({ id: materiaPrima.id, nombre: materiaPrima.nombre, tipo: materiaPrima.tipo }).from(materiaPrima).where(inArray(materiaPrima.id, input.ajustes.map((a) => a.materiaPrimaId)));
     for (const a of input.ajustes) {
-      if (!Number.isFinite(a.cantidad) || a.cantidad < 0 || Math.abs(a.cantidad * 2 - Math.round(a.cantidad * 2)) > 1e-9) {
+      if (a.presentacionId == null) {
+        if (a.kg != null && (!Number.isFinite(a.kg) || a.kg < 0)) return { error: "Lo suelto va en kilos o gramos, mayor o igual a cero." };
+      } else if (!Number.isFinite(a.cantidad) || a.cantidad! < 0 || Math.abs(a.cantidad! * 2 - Math.round(a.cantidad! * 2)) > 1e-9) {
         return { error: "Las cantidades van en bolsas enteras o medias." };
       }
     }
-    const bolsas = input.ajustes.filter((a) => mps.find((m) => m.id === a.materiaPrimaId)?.tipo !== "MASTER").reduce((t, a) => t + a.cantidad, 0);
-    if (bolsas > BOLSAS_MAX_POR_CARGA + 1e-9) return { error: `En cada carga entran hasta ${BOLSAS_MAX_POR_CARGA} bolsas en el mezclador (sin contar el master).` };
-    const nuevos = input.ajustes
-      .filter((a) => a.cantidad > 0)
-      .map((a) => {
-        const p = pres.find((x) => x.id === a.presentacionId);
-        return { materiaPrimaId: a.materiaPrimaId, presentacionId: a.presentacionId, cantidad: a.cantidad, kgPres: Number(p?.kg ?? 0), nombre: mps.find((m) => m.id === a.materiaPrimaId)?.nombre ?? "", presNombre: p?.nombre ?? "" };
-      });
-    const firma = (xs: { materiaPrimaId: number; presentacionId: number; cantidad: number }[]) =>
-      xs
-        .filter((x) => x.cantidad > 0)
-        .map((x) => `${x.materiaPrimaId}:${x.presentacionId}:${x.cantidad}`)
-        .sort()
-        .join("|");
-    excepcion = firma(nuevos) !== firma(items);
+    const nuevos: ItemACargar[] = [];
+    for (const a of input.ajustes) {
+      const mp = mps.find((m) => m.id === a.materiaPrimaId);
+      if (!mp) return { error: "Material inexistente." };
+      if (a.presentacionId == null) {
+        if ((a.kg ?? 0) > 0) nuevos.push({ materiaPrimaId: mp.id, presentacionId: null, cantidad: 0, kgPres: 0, kg: Math.round(a.kg! * 1000) / 1000, nombre: mp.nombre, presNombre: "" });
+        continue;
+      }
+      const p = pres.find((x) => x.id === a.presentacionId);
+      if (!p) return { error: "Presentación inexistente." };
+      if ((a.cantidad ?? 0) > 0) nuevos.push({ materiaPrimaId: mp.id, presentacionId: p.id, cantidad: a.cantidad!, kgPres: Number(p.kg), kg: kgDe(a.cantidad!, Number(p.kg)), nombre: mp.nombre, presNombre: p.nombre });
+    }
+    // Hasta 4 bolsas por carga en el mezclador, sin contar el master: con la
+    // receta repetida el tope es por carga.
+    const cargado = new Map<number, number>();
+    for (const n of nuevos) cargado.set(n.materiaPrimaId, (aGramos(cargado.get(n.materiaPrimaId) ?? 0) + aGramos(n.kg)) / 1000);
+    multiplo = multiploDeReceta(planKg, cargado);
+    const bolsas = nuevos.filter((n) => n.presentacionId != null && mps.find((m) => m.id === n.materiaPrimaId)?.tipo !== "MASTER").reduce((t, n) => t + n.cantidad, 0);
+    if (bolsas > BOLSAS_MAX_POR_CARGA * (multiplo ?? 1) + 1e-9) return { error: `En cada carga entran hasta ${BOLSAS_MAX_POR_CARGA} bolsas en el mezclador (sin contar el master).` };
+    excepcion = multiplo == null;
     if (excepcion && !input.motivoExcepcion?.trim()) return { error: "Cargaste distinto de la receta: elegí el motivo." };
-    if (nuevos.some((n) => n.kgPres <= 0)) return { error: "Presentación inexistente." };
     items = nuevos;
   }
   if (items.length === 0) return { error: "No hay nada para cargar. Si falta material, tocá «Pedir material»." };
 
   const ub = await ubicacionesMp();
   const motivo = excepcion ? input.motivoExcepcion!.trim() : null;
+  const obs = excepcion ? null : `Receta ${input.tipo === "ARRANQUE" ? "de arranque" : "de régimen"}${multiplo && multiplo > 1 ? ` × ${multiplo}` : ""}`;
   // Líneas a pie de máquina de esta producción: se leen antes de la
   // transacción; cada carga vuelve a bloquear y validar su línea adentro.
   const retiros = retirosDeProduccion(await obtenerRetirosMaquina({ estado: "ABIERTO", inyectora: num(c.inyectora) }), c);
@@ -535,31 +570,44 @@ export async function cargarReceta(actor: Actor, input: CargarRecetaInput): Prom
       }
       const [turno] = await tx.select().from(turnoProduccion).where(and(eq(turnoProduccion.cicloId, c.id), eq(turnoProduccion.estado, "ABIERTO")));
       if (!turno) throw new ErrorCarga("Tomá el turno antes de cargar la tolva.");
-      // Agrupa por material (una receta puede tener dos presentaciones del mismo).
-      const porMp = new Map<number, { kg: number; nombre: string }>();
-      for (const i of items) {
-        const a = porMp.get(i.materiaPrimaId) ?? { kg: 0, nombre: i.nombre };
-        a.kg = (aGramos(a.kg) + aGramos(kgDe(i.cantidad, i.kgPres))) / 1000;
-        porMp.set(i.materiaPrimaId, a);
-      }
+      // Saldo de cada línea a pie de máquina (se descuenta a medida que se carga).
+      const lineas = retiros
+        .slice()
+        .sort((a, b) => a.id - b.id)
+        .flatMap((r) => r.lineas)
+        .filter((l) => !l.anulado && l.saldo.pie > EPS)
+        .map((l) => ({ id: l.id, mpId: l.materiaPrimaId, presentacionId: l.presentacionId, pie: l.saldo.pie }));
       let n = 0;
       let total = 0;
-      for (const [mpId, { kg, nombre }] of porMp) {
-        const lineas = retiros
-          .slice()
-          .sort((a, b) => a.id - b.id)
-          .flatMap((r) => r.lineas)
-          .filter((l) => l.materiaPrimaId === mpId && !l.anulado && l.saldo.pie > EPS);
-        const hay = lineas.reduce((t, l) => (aGramos(t) + aGramos(l.saldo.pie)) / 1000, 0);
-        if (kg > hay + EPS) {
-          throw new ErrorCarga(
-            `A pie de máquina hay ${new Intl.NumberFormat("es-AR").format(hay)} kg de ${nombreCortoMp(nombre)} y la carga pide ${new Intl.NumberFormat("es-AR").format(kg)} kg. Pedí material, o cargá lo que hay con «Cargué distinto».`,
-          );
+      // Primero las bolsas (necesitan su línea), después lo suelto.
+      for (const it of [...items].sort((a, b) => Number(a.presentacionId == null) - Number(b.presentacionId == null))) {
+        const delMp = lineas.filter((l) => l.mpId === it.materiaPrimaId && l.pie > EPS);
+        const nombre = nombreCortoMp(it.nombre);
+        let orden: typeof delMp;
+        if (it.presentacionId != null && input.ajustes?.length) {
+          // Bolsas elegidas de lo que hay: de las líneas con esa bolsa y, si no
+          // alcanzan, de lo llevado en kilos (no de otra bolsa).
+          orden = [...delMp.filter((l) => l.presentacionId === it.presentacionId), ...delMp.filter((l) => l.presentacionId == null)];
+          const hay = orden.reduce((t, l) => (aGramos(t) + aGramos(l.pie)) / 1000, 0);
+          if (it.kg > hay + EPS) {
+            const enteras = Math.floor(aGramos(hay) / aGramos(it.kgPres) + 1e-9);
+            throw new ErrorCarga(`A pie de máquina ${enteras === 1 ? "hay 1" : `hay ${enteras}`} de ${it.presNombre.toLowerCase()} de ${nombre} y elegiste ${fmtPresentacion(it.cantidad, it.presNombre)}.`);
+          }
+        } else {
+          // Lo suelto sale de lo llevado en kilos y después de una bolsa abierta;
+          // la receta, primero de su misma bolsa.
+          const prio = (l: (typeof delMp)[number]) => (it.presentacionId != null ? (l.presentacionId === it.presentacionId ? 0 : l.presentacionId == null ? 1 : 2) : l.presentacionId == null ? 0 : 1);
+          orden = delMp.slice().sort((a, b) => prio(a) - prio(b));
+          const hay = orden.reduce((t, l) => (aGramos(t) + aGramos(l.pie)) / 1000, 0);
+          if (it.kg > hay + EPS) {
+            const n = (x: number) => new Intl.NumberFormat("es-AR").format(x);
+            throw new ErrorCarga(`A pie de máquina hay ${n(hay)} kg de ${nombre} y la carga pide ${n(it.kg)} kg. Pedí material, o cargá lo que hay eligiendo las bolsas.`);
+          }
         }
-        let resta = kg;
-        for (const l of lineas) {
+        let resta = it.kg;
+        for (const l of orden) {
           if (resta <= EPS) break;
-          const toma = Math.min(resta, l.saldo.pie);
+          const toma = Math.min(resta, l.pie);
           await cargarEnTolvaTx(
             tx,
             actor,
@@ -569,16 +617,17 @@ export async function cargarReceta(actor: Actor, input: CargarRecetaInput): Prom
               cicloId: c.id,
               turnoId: turno.id,
               token: input.token ? `${input.token}:${n}` : null,
-              planificadoKg: excepcion ? (planKg.get(mpId) ?? 0) : null,
+              planificadoKg: excepcion ? (planKg.get(it.materiaPrimaId) ?? 0) : null,
               motivoExcepcion: motivo,
-              observaciones: excepcion ? null : `Receta ${input.tipo === "ARRANQUE" ? "de arranque" : "de régimen"}`,
+              observaciones: obs,
             },
             ub,
           );
           n++;
+          l.pie = (aGramos(l.pie) - aGramos(toma)) / 1000;
           resta = (aGramos(resta) - aGramos(toma)) / 1000;
         }
-        total = (aGramos(total) + aGramos(kg)) / 1000;
+        total = (aGramos(total) + aGramos(it.kg)) / 1000;
       }
       if (excepcion) {
         await tx.insert(novedadMaquina).values({
@@ -587,11 +636,11 @@ export async function cargarReceta(actor: Actor, input: CargarRecetaInput): Prom
           inyectora: num(c.inyectora),
           tipo: "CARGA_DISTINTA",
           motivo: motivo!,
-          detalle: `Receta: ${receta.items.map((i) => `${i.texto} ${i.materiaPrimaNombre}`).join(" + ")} · Cargado: ${items.map((i) => `${fmtPresentacion(i.cantidad, i.presNombre)} ${i.nombre}`).join(" + ")}`,
+          detalle: `Receta: ${receta.items.map((i) => `${i.texto} ${i.materiaPrimaNombre}`).join(" + ")} · Cargado: ${items.map((i) => `${i.presentacionId != null ? fmtPresentacion(i.cantidad, i.presNombre) : `${fmtPeso(i.kg)} suelto`} ${i.nombre}`).join(" + ")}`,
           usuarioId: actor.id,
         });
       }
-      return { kg: total };
+      return { kg: total, cargas: multiplo };
     })
     .catch((e) => {
       if (e instanceof ErrorCarga || e instanceof ErrorStock) return { error: e.message };
@@ -707,24 +756,34 @@ export async function cerrarProduccionTaller(
     scrapKg?: number | null;
     cerrarPartida?: boolean;
     observaciones?: string | null;
-    /** Material mezclado que se baja de la tolva al terminar (va al depósito con su código). */
-    sobrante?: { materiaPrimaDestinoId: number; kg: number } | null;
+    /** Material mezclado que se baja de la tolva al terminar: queda a pie de
+     *  máquina con su código (null = el de esa mezcla, que se crea si no existe). */
+    sobrante?: { materiaPrimaDestinoId: number | null; kg: number } | null;
   },
-): Promise<Resultado & { piezasAStock?: number; cajas?: number; enPallet?: number }> {
+): Promise<Resultado & { piezasAStock?: number; cajas?: number; enPallet?: number; sobrante?: string }> {
   if (!puedeOperarTaller(actor.rol)) return { error: "No tenés permiso para operar la máquina." };
   const [c0] = await db.select().from(cicloProduccion).where(eq(cicloProduccion.id, input.cicloId));
   if (!c0 || c0.fechaFin) return { error: "La producción ya está cerrada." };
+  let sobranteTxt: string | null = null;
   if (input.sobrante && input.sobrante.kg > 0) {
+    // Antes de registrar el sobrante, lo que haría fallar el cierre (así un
+    // reintento no lo registra dos veces).
+    const [ab] = await db.select({ id: turnoProduccion.id }).from(turnoProduccion).where(and(eq(turnoProduccion.cicloId, c0.id), eq(turnoProduccion.estado, "ABIERTO")));
+    if (ab && input.golpesFin == null) return { error: "Indicá los golpes de la máquina al terminar." };
     // El sobrante se registra al cierre (no en la carga en tolva).
+    // Queda asociado al último retiro abierto del que se cargó (la cuenta del
+    // sobrante es sobre toda la producción, aunque haya cargado de varios retiros).
     const [ret] = await db
       .select({ id: movimientoMaquina.retiroMaquinaId })
       .from(movimientoMaquina)
+      .innerJoin(retiroMaquina, eq(movimientoMaquina.retiroMaquinaId, retiroMaquina.id))
       .where(and(eq(movimientoMaquina.cicloId, c0.id), eq(movimientoMaquina.tipo, "CARGA_TOLVA"), eq(movimientoMaquina.anulado, false)))
-      .orderBy(desc(movimientoMaquina.id))
+      .orderBy(sql`${retiroMaquina.estado} = 'ABIERTO' desc`, desc(movimientoMaquina.id))
       .limit(1);
     if (!ret) return { error: "No hay material cargado en tolva en esta producción: no hay sobrante que registrar." };
-    const sb = await registrarSobrante(actor, { retiroMaquinaId: ret.id, materiaPrimaDestinoId: input.sobrante.materiaPrimaDestinoId, cantidadKg: input.sobrante.kg, cicloId: c0.id });
+    const sb = await registrarSobrante(actor, { retiroMaquinaId: ret.id, materiaPrimaDestinoId: input.sobrante.materiaPrimaDestinoId, cantidadKg: input.sobrante.kg, cicloId: c0.id, composicionDeCiclo: true });
     if (sb.error) return { error: sb.error };
+    sobranteTxt = sb.codigo ?? null;
   }
   const [abierto] = await db.select().from(turnoProduccion).where(and(eq(turnoProduccion.cicloId, c0.id), eq(turnoProduccion.estado, "ABIERTO")));
   if (abierto) {
@@ -764,7 +823,7 @@ export async function cerrarProduccionTaller(
   if (r.error) return r;
   const [{ cajas }] = await db.select({ cajas: sql<number>`count(*)`.mapWith(Number) }).from(caja).where(and(eq(caja.cicloId, c.id), eq(caja.esPallet, false)));
   const [{ enPallet }] = await db.select({ enPallet: sql<number>`coalesce(sum(${caja.cantidad}), 0)`.mapWith(Number) }).from(caja).where(and(eq(caja.cicloId, c.id), eq(caja.esPallet, true)));
-  return { piezasAStock: aStock, cajas, enPallet };
+  return { piezasAStock: aStock, cajas, enPallet, sobrante: sobranteTxt ?? undefined };
 }
 
 /** El turno abierto de una producción, si hay. */
@@ -817,7 +876,9 @@ export async function relevosRecientes(limite = 30) {
       productoCodigo: producto.codigo,
       revisadoPorNombre: revisor.nombre,
       // Cajas que el turno pasó a stock: sólo esos turnos se revisan (reunión 20/11/2026).
-      cajas: sql<number>`(select count(*) from caja where caja.turno_id = ${turnoProduccion.id})`.mapWith(Number),
+      cajas: sql<number>`(select count(*) from caja where caja.turno_id = ${turnoProduccion.id} and caja.es_pallet = false)`.mapWith(Number),
+      // Reunión 10/12/2026: lo palletizado se revisa como pallet, no como caja.
+      pallets: sql<number>`(select count(*) from caja where caja.turno_id = ${turnoProduccion.id} and caja.es_pallet = true)`.mapWith(Number),
     })
     .from(turnoProduccion)
     .leftJoin(revisor, eq(turnoProduccion.revisadoPorId, revisor.id))

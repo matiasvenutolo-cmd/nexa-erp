@@ -26,6 +26,10 @@ export type FilaStockMp = {
   codigo: string;
   nombre: string;
   tipo: TipoMp;
+  proveedor: string | null;
+  reemplazadoPorId: number | null;
+  /** Nombre del material que lo reemplaza (sigue activo mientras tenga stock). */
+  reemplazadoPor: string | null;
   deposito: number;
   pie: number;
   proceso: number;
@@ -58,6 +62,9 @@ export async function stockMpPorUbicacion(): Promise<FilaStockMp[]> {
       codigo: m.codigoInterno,
       nombre: m.nombre,
       tipo: m.tipo,
+      proveedor: m.proveedor,
+      reemplazadoPorId: m.reemplazadoPorId,
+      reemplazadoPor: m.reemplazadoPorId ? (mps.find((x) => x.id === m.reemplazadoPorId)?.nombre ?? "otro material") : null,
       deposito: dep,
       pie,
       proceso: proc,
@@ -389,7 +396,7 @@ export async function altaMateriaPrima(
   actor: Actor,
   input: { codigoInterno: string; nombre: string; tipo: TipoMp; proveedor?: string | null; motivo?: string | null },
 ): Promise<Resultado & { id?: number }> {
-  if (!puedeAltaMateriaPrima(actor.rol)) return { error: "El alta de materiales la hacen Supervisión o Gerencia. Informales el material nuevo." };
+  if (!puedeAltaMateriaPrima(actor.rol)) return { error: "El alta de materiales la hacen Materia prima, Supervisión o Gerencia." };
   const codigo = input.codigoInterno.trim();
   const nombre = input.nombre.trim();
   if (!codigo || !nombre) return { error: "Faltan el código y el nombre." };
@@ -408,20 +415,48 @@ export async function altaMateriaPrima(
  * Supervisión o Gerencia (Excel de usuarios 22/10). El historial de
  * movimientos y lotes no cambia (se refieren al material por su id).
  */
-export async function editarMateriaPrima(actor: Actor, id: number, input: { codigoInterno: string; nombre: string; motivo?: string | null }): Promise<Resultado> {
-  if (!puedeAltaMateriaPrima(actor.rol)) return { error: "Los cambios de materias primas los hacen Supervisión o Gerencia." };
+export async function editarMateriaPrima(
+  actor: Actor,
+  id: number,
+  input: {
+    codigoInterno: string;
+    nombre: string;
+    proveedor?: string | null;
+    /** Reunión 10/12/2026: material que lo reemplaza; el viejo sigue activo mientras tenga stock. */
+    reemplazadoPorId?: number | null;
+    activo?: boolean;
+    motivo?: string | null;
+  },
+): Promise<Resultado> {
+  if (!puedeAltaMateriaPrima(actor.rol)) return { error: "Los cambios de materiales los hacen Materia prima, Supervisión o Gerencia." };
   const codigo = input.codigoInterno.trim();
   const nombre = input.nombre.trim();
   if (!codigo || !nombre) return { error: "Faltan el código y el nombre." };
+  if (input.reemplazadoPorId === id) return { error: "Un material no se puede reemplazar a sí mismo." };
   return db.transaction(async (tx) => {
     const [m] = await tx.select().from(materiaPrima).where(eq(materiaPrima.id, id));
     if (!m) return { error: "Materia prima no encontrada." };
     const [otro] = await tx.select({ id: materiaPrima.id }).from(materiaPrima).where(sql`lower(${materiaPrima.codigoInterno}) = lower(${codigo}) and ${materiaPrima.id} <> ${id}`);
     if (otro) return { error: `Ya existe otro material con el código ${codigo}.` };
-    await tx.update(materiaPrima).set({ codigoInterno: codigo, nombre }).where(eq(materiaPrima.id, id));
+    if (input.reemplazadoPorId != null) {
+      const [nuevo] = await tx.select({ id: materiaPrima.id }).from(materiaPrima).where(eq(materiaPrima.id, input.reemplazadoPorId));
+      if (!nuevo) return { error: "El material que lo reemplaza no existe." };
+    }
+    const activo = input.activo ?? m.activo;
+    if (!activo && m.activo) {
+      // Dar de baja sólo sin stock en ningún lado: con stock se marca «reemplazado» y sigue activo.
+      const [s] = await tx.select({ kg: sql<number>`coalesce(sum(abs(${saldo.cantidad})), 0)`.mapWith(Number) }).from(saldo).where(eq(saldo.materiaPrimaId, id));
+      if ((s?.kg ?? 0) > 1e-6) return { error: `${m.nombre} todavía tiene stock: dejalo activo y marcá con qué material se reemplaza.` };
+    }
+    const reemplazo = input.reemplazadoPorId === undefined ? m.reemplazadoPorId : input.reemplazadoPorId;
+    const proveedor = input.proveedor === undefined ? m.proveedor : input.proveedor?.trim() || null;
+    await tx.update(materiaPrima).set({ codigoInterno: codigo, nombre, proveedor, reemplazadoPorId: reemplazo, activo }).where(eq(materiaPrima.id, id));
     await registrarCambios(tx, actor.id, [
       { entidad: "materia_prima", entidadId: id, campo: "codigo_interno", anterior: m.codigoInterno, nuevo: codigo, motivo: input.motivo },
       { entidad: "materia_prima", entidadId: id, campo: "nombre", anterior: m.nombre, nuevo: nombre, motivo: input.motivo },
+      { entidad: "materia_prima", entidadId: id, campo: "proveedor", anterior: m.proveedor, nuevo: proveedor, motivo: input.motivo },
+      { entidad: "materia_prima", entidadId: id, campo: "reemplazado_por_id", anterior: m.reemplazadoPorId != null ? String(m.reemplazadoPorId) : null, nuevo: reemplazo != null ? String(reemplazo) : null, motivo: input.motivo },
+      { entidad: "materia_prima", entidadId: id, campo: "activo", anterior: m.activo ? "sí" : "no", nuevo: activo ? "sí" : "no", motivo: input.motivo },
     ]);
     return {};
   });

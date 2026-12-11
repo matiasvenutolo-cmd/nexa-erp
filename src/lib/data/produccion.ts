@@ -294,6 +294,8 @@ export async function cerrarCiclo(cicloId: number, input: FinCicloInput): Promis
       .update(cicloProduccion)
       .set({
         fechaFin: new Date(),
+        // Reunión 10/12/2026: una producción pausada también se puede terminar.
+        pausada: false,
         golpesFin: input.golpesFin,
         piezasProducidas,
         piezasDescartadas: input.piezasDescartadas,

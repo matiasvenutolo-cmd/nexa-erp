@@ -30,10 +30,10 @@ export async function solicitarCompraAction(_p: EstadoAccion, fd: FormData): Pro
   if (cantidad == null) return { error: "No se entiende la cantidad: escribí, por ejemplo, 1.500 o 25,5." };
   // Se pide en kg o en gramos (reunión 20/11/2026); la compra se guarda en kg.
   const kg = fd.get("unidad") === "g" ? Math.round(cantidad) / 1000 : cantidad;
-  const r = await solicitarCompra(u, { materiaPrimaId: Number(fd.get("materiaPrimaId")), cantidadKg: kg, observaciones: txt(fd, "observaciones") });
+  const r = await solicitarCompra(u, { materiaPrimaId: Number(fd.get("materiaPrimaId")), cantidadKg: kg, observaciones: txt(fd, "observaciones"), urgente: fd.get("urgente") === "1" });
   if (r.error) return { error: r.error };
   revalidar();
-  return { ok: "Pedido enviado: Compras recibe el aviso." };
+  return { ok: r.mail?.enviado ? "Pedido enviado: Compras recibe el aviso y un mail." : "Pedido enviado: Compras recibe el aviso en el sistema." };
 }
 
 export async function ejecutarCompraAction(_p: EstadoAccion, fd: FormData): Promise<EstadoAccion> {
@@ -69,6 +69,7 @@ export async function actualizarCompraAction(_p: EstadoAccion, fd: FormData): Pr
   const r = await actualizarCompra(u, Number(fd.get("id")), {
     estado: ESTADOS_COMPRA.includes(estado) || estado === "CANCELADA" ? estado : undefined,
     fechaEntregaEstimada: fd.has("fechaEntregaEstimada") ? txt(fd, "fechaEntregaEstimada") : undefined,
+    urgente: fd.has("urgenteEnviado") ? fd.get("urgente") === "1" : undefined,
     proveedorId: Number(fd.get("proveedorId")) || undefined,
     precioKg: conMontos ? precio : undefined,
     montoTotal: conMontos ? total : undefined,

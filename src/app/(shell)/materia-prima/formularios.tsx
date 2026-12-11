@@ -157,8 +157,8 @@ export function FormIngreso({ materias, hoy, compras = [], compraInicial }: { ma
           <input type="checkbox" name="conCertificado" value="1" defaultChecked />
           Llegó con certificado de calidad (se numera solo, por orden de llegada)
         </label>
-        <Campo label="Link al certificado escaneado">
-          <input name="archivoUrl" className="input" placeholder="opcional" />
+        <Campo label="Link al certificado (carpeta de Drive donde lo sube Compras)">
+          <input name="archivoUrl" className="input" placeholder="https://drive.google.com/… (se puede pegar después)" />
         </Campo>
         <Campo label="Ubicación">
           <input name="ubicacion" className="input" placeholder="opcional" />

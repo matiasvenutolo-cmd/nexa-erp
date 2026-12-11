@@ -1,9 +1,9 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getUsuarioActual } from "@/lib/session";
-import { puedeAltaMateriaPrima, puedeCorregirProduccionMp, puedeVerMateriaPrima } from "@/lib/auth/permisos";
+import { puedeAltaMateriaPrima, puedeCorregirProduccionMp, puedeIngresarMateriaPrima, puedeVerMateriaPrima } from "@/lib/auth/permisos";
 import { FormAccion } from "@/components/form-accion";
-import { editarMpAction } from "@/app/actions/materia-prima";
+import { editarMpAction, linkCertificadoAction } from "@/app/actions/materia-prima";
 import { listarLotes } from "@/lib/data/materia-prima";
 import { movimientosMp, stockMpPorUbicacion } from "@/lib/data/stock-mp";
 import { fmtFecha, fmtFechaHora, fmtNumero } from "@/lib/format";
@@ -23,6 +23,7 @@ export default async function MateriaPrimaDetallePage({ params }: { params: Prom
   if (!mp) notFound();
   const [lotes, movs] = await Promise.all([listarLotes({ materiaPrimaId: mp.id }), movimientosMp({ materiaPrimaId: mp.id, limite: 40 })]);
   const corrige = puedeCorregirProduccionMp(usuario.rol);
+  const ingresa = puedeIngresarMateriaPrima(usuario.rol);
   const g = mp.tipo === "MASTER";
   return (
     <div className="space-y-5">
@@ -95,7 +96,23 @@ export default async function MateriaPrimaDetallePage({ params }: { params: Prom
                   </Link>
                 </td>
                 <td className="font-mono text-xs">{l.numeroLote}</td>
-                <td>{l.certificadoNumero ? `N° ${l.certificadoNumero} · ${l.proveedor}` : "—"}</td>
+                <td>
+                  {l.certificadoNumero ? `N° ${l.certificadoNumero} · ${l.proveedor}` : "—"}
+                  {l.certificadoUrl && (
+                    <a href={l.certificadoUrl} target="_blank" rel="noreferrer" className="ml-1 text-xs font-semibold text-accent hover:underline">
+                      ver certificado
+                    </a>
+                  )}
+                  {/* Reunión 10/12/2026: el escaneo lo sube Compras a Drive; el link se puede pegar después del ingreso. */}
+                  {l.certificadoId && ingresa && (
+                    <details className="text-xs">
+                      <summary className="cursor-pointer text-accent">{l.certificadoUrl ? "Cambiar link" : "Pegar link de Drive"}</summary>
+                      <FormAccion accion={linkCertificadoAction} ocultos={{ certificadoId: l.certificadoId }} boton="Guardar" claseBoton="btn btn-outline btn-sm" className="mt-1 flex gap-1">
+                        <input name="archivoUrl" defaultValue={l.certificadoUrl ?? ""} placeholder="https://drive.google.com/…" className="input text-xs" />
+                      </FormAccion>
+                    </details>
+                  )}
+                </td>
                 <td>{fmtFecha(l.fechaIngreso)}</td>
                 <td className="text-right tabular-nums">{fmtNumero(l.ingresado, 3)} kg</td>
                 <td className="text-right font-semibold tabular-nums">{fmtNumero(l.disponible, 3)} kg</td>

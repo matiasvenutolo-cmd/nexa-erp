@@ -6,7 +6,7 @@ import { TURNOS, etiquetaTurno, ultimosGolpes } from "@/lib/data/planificacion";
 import { opcionesTurno, type OpcionesTurno } from "@/lib/data/turnos";
 import { getUsuariosPorRol } from "@/lib/data/usuarios";
 import { horarioDe } from "@/lib/turnos";
-import { codigosDeSobrante } from "@/lib/data/maquina";
+import { codigosDeSobrante, sugerenciaSobranteDeCiclo } from "@/lib/data/maquina";
 import { nombreCortoMp } from "@/lib/codigos-mp";
 import { INYECTORAS } from "@/lib/inyectoras";
 import { FormAccion } from "@/components/form-accion";
@@ -22,7 +22,7 @@ import {
 } from "@/app/actions/taller";
 import { fmtFecha, fmtHora, fmtNumero } from "@/lib/format";
 import { fmtPeso } from "@/lib/presentaciones";
-import { CamposCierre, COOKIE_MAQUINA, ElegirTurno, FaltaMaterialRelevo, Opciones, RecordarMaquina, SelectorBolsas, type ItemCarga } from "./componentes";
+import { CamposCierre, COOKIE_MAQUINA, ElegirTurno, FaltaMaterialRelevo, Opciones, RecordarMaquina, SelectorBolsas, SelectorCarga, type ItemCarga, type MaterialCarga } from "./componentes";
 import type { Receta } from "@/lib/data/recetas";
 
 /**
@@ -338,6 +338,29 @@ function EnCola({ v, iny, golpes, ot, quien }: { v: Vista; iny: string; golpes: 
   );
 }
 
+/** Materiales de la receta con las bolsas reales que hay a pie de máquina (reunión 10/12/2026). */
+function materialesCarga(r: Receta, pie: Mat): MaterialCarga[] {
+  const porMp = new Map<number, MaterialCarga>();
+  for (const i of r.items) {
+    const m = pie.find((x) => x.materiaPrimaId === i.materiaPrimaId);
+    const a = porMp.get(i.materiaPrimaId) ?? {
+      materiaPrimaId: i.materiaPrimaId,
+      nombre: nombreCortoMp(i.materiaPrimaNombre),
+      esMaster: i.esMaster,
+      recetaKg: 0,
+      recetaTexto: "",
+      recetaPresentacionId: i.presentacionId,
+      recetaCantidad: i.cantidad,
+      bolsas: m?.enBolsas ?? [],
+      sueltoKg: m?.sueltoKg ?? 0,
+    };
+    a.recetaKg = Math.round((a.recetaKg + i.kg) * 1000) / 1000;
+    a.recetaTexto = a.recetaTexto ? `${a.recetaTexto} + ${i.texto}` : i.texto;
+    porMp.set(i.materiaPrimaId, a);
+  }
+  return [...porMp.values()];
+}
+
 function itemsDe(r: Receta, pie: Mat): ItemCarga[] {
   return r.items.map((i) => ({
     materiaPrimaId: i.materiaPrimaId,
@@ -418,6 +441,8 @@ async function Pausada({ p }: { p: Prod }) {
         {pausa?.e.motivo ? `: ${pausa.e.motivo}` : ""}
       </div>
       <FormAccion accion={pausarAction} ocultos={{ cicloId: p.cicloId, reanudar: 1 }} boton="Reanudar" claseBoton="btn btn-primary btn-lg btn-block" className="space-y-2" />
+      {/* Reunión 10/12/2026: «pausé la producción y no me dejó cerrar». */}
+      <Opciones opciones={[{ id: "terminar", label: "Terminar producción", contenido: <FormTerminar p={p} /> }]} />
     </section>
   );
 }
@@ -436,7 +461,7 @@ function Carga({ p, pie, enProduccion = false }: { p: Prod; pie: Mat; enProducci
   const hayAlgo = pie.some((m) => m.kg > 0);
   const cargar = (
     <FormAccion accion={cargarRecetaAction} ocultos={{ cicloId: p.cicloId, tipo }} boton="Registrar la carga" claseBoton="btn btn-azul btn-lg btn-block" className="space-y-3">
-      <SelectorBolsas items={itemsDe(receta, pie)} motivos={MOTIVOS_EXCEPCION_CARGA} />
+      <SelectorCarga materiales={materialesCarga(receta, pie)} motivos={MOTIVOS_EXCEPCION_CARGA} />
     </FormAccion>
   );
   const pedir = (
@@ -569,7 +594,7 @@ function Produciendo({ v, p }: { v: Vista; p: Prod }) {
 }
 
 async function FormTerminar({ p }: { p: Prod }) {
-  const sobrantes = await codigosDeSobrante();
+  const [sobrantes, sugerido] = await Promise.all([codigosDeSobrante(), sugerenciaSobranteDeCiclo(p.cicloId)]);
   return (
     <FormAccion
       accion={cerrarProduccionTallerAction}
@@ -596,16 +621,19 @@ async function FormTerminar({ p }: { p: Prod }) {
             <span>Sobrante bajado de tolva (kg)</span>
             <input name="sobranteKg" inputMode="decimal" className="input" />
           </label>
-          <label className="campo">
-            <span>Código del sobrante</span>
-            <select name="sobranteMpId" defaultValue="" className="input">
-              <option value="">—</option>
+          {/* Reunión 10/12/2026: el código sale solo de lo cargado en la tolva; si la mezcla no tiene, se crea. */}
+          <label className="campo col-span-2">
+            <span>Qué material es</span>
+            <select name="sobranteMpId" defaultValue={sugerido?.id ?? ""} className="input">
+              {sugerido?.id == null && <option value="">{sugerido ? `Nuevo: ${sugerido.nombre} (se crea solo)` : "El de esta mezcla (se crea solo)"}</option>}
               {sobrantes.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.nombre}
+                  {s.id === sugerido?.id ? " (lo que cargaste)" : ""}
                 </option>
               ))}
             </select>
+            <span className="campo-ayuda">Queda a pie de máquina con ese código: Materia prima lo pesa y lo pasa al stock general.</span>
           </label>
         </div>
       </details>

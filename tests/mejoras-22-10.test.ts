@@ -347,7 +347,8 @@ describe("Auditoría final: cambios estructurales y permisos del servidor", () =
     expect((await actualizarCodigoBarras(s.usuarios.GERENCIA, s.productos.rejBlanco.id, "004A RU")).error).toMatch(/letras/);
     const [p] = await db().select().from(schema.producto).where(eq(schema.producto.id, s.productos.rejNegro.id));
     expect(p.codigoBarras).toBe("001B-RU-NE");
-    expect((await editarMateriaPrima(s.usuarios.MATERIA_PRIMA, plastomer.id, { codigoInterno: "019", nombre: "019- Plastomer" })).error).toMatch(/Supervisión o Gerencia/);
+    // Reunión 10/12/2026: Materia prima también edita materiales; el Encargado no.
+    expect((await editarMateriaPrima(s.usuarios.ENCARGADO, plastomer.id, { codigoInterno: "019", nombre: "019- Plastomer" })).error).toMatch(/Materia prima, Supervisión o Gerencia/);
     expect((await editarMateriaPrima(s.usuarios.SUPERVISOR, plastomer.id, { codigoInterno: "31", nombre: "x" })).error).toMatch(/Ya existe/);
     expect((await editarMateriaPrima(s.usuarios.SUPERVISOR, plastomer.id, { codigoInterno: "019", nombre: "019- Plastomer", motivo: "listado estandarizado" })).error).toBeUndefined();
     const h = await listarAuditoria({ entidad: "materia_prima", entidadId: plastomer.id });

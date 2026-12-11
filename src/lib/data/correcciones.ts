@@ -167,7 +167,20 @@ export async function anularMovimientoMaquina(actor: Actor, id: number, motivo: 
     }
     if (mm.tipo === "SOBRANTE" && orig) {
       if (orig.tipo === "TRANSFORMACION") {
-        await moverEnUbicacion(tx, { depositoId, tipo: "TRANSFORMACION", mpId: orig.materiaPrimaId!, delta: -cantidad, origen: "MANUAL", origenId: mm.id, motivo: motivoMov("sobrante"), usuarioId: actor.id, nombreUbicacion: "En el depósito" });
+        // Reunión 10/12/2026: hasta que Materia prima lo pesa, el sobrante está a
+        // pie de máquina; después, en el stock general con lo que dio la balanza.
+        const pasado = mm.pasadoEn != null;
+        await moverEnUbicacion(tx, {
+          depositoId: pasado ? depositoId : ub.pie,
+          tipo: "TRANSFORMACION",
+          mpId: orig.materiaPrimaId!,
+          delta: -(pasado && mm.kgPesado != null ? Number(mm.kgPesado) : cantidad),
+          origen: "MANUAL",
+          origenId: mm.id,
+          motivo: motivoMov("sobrante"),
+          usuarioId: actor.id,
+          nombreUbicacion: pasado ? "En el depósito" : "A pie de máquina",
+        });
         // Las patas que salieron de la tolva vuelven; si la producción ya cerró, se consumieron.
         const patas = await tx
           .select()

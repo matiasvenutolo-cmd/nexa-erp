@@ -5,11 +5,11 @@ import { db } from "@/lib/db/client";
 import { producto, tanda } from "@/lib/db/schema";
 import { etiquetaTurno } from "@/lib/data/planificacion";
 import { listarLotes, materiasPrimasActivas } from "@/lib/data/materia-prima";
-import { ciclosAbiertos } from "@/lib/data/maquina";
+import { bolsitasArmadas, ciclosAbiertos } from "@/lib/data/maquina";
 import { paraLlevarAPie, type TandaALlevar } from "@/lib/data/llevar-mp";
 import { pedidosDeMaterialPendientes } from "@/lib/data/taller";
 import { PedidosDeMaterial } from "@/components/pedidos-material";
-import { recetasDe } from "@/lib/data/recetas";
+import { listarPresentaciones, recetasDe } from "@/lib/data/recetas";
 import { getUsuariosPorRol } from "@/lib/data/usuarios";
 import { getUsuarioActual } from "@/lib/session";
 import { puedeRetirarMateriaPrima } from "@/lib/auth/permisos";
@@ -28,7 +28,7 @@ export default async function RetiroMpPage({ searchParams }: { searchParams: Pro
   const usuario = await getUsuarioActual();
   if (!puedeRetirarMateriaPrima(usuario.rol)) redirect("/materia-prima");
   const sp = await searchParams;
-  const [materias, lotes, abiertos, enCola, operarios, retiros, encargados, entregan, llevar] = await Promise.all([
+  const [materias, lotes, abiertos, enCola, operarios, retiros, encargados, entregan, llevar, presentaciones, armadas] = await Promise.all([
     materiasPrimasActivas(),
     listarLotes({ soloConSaldo: true }),
     ciclosAbiertos(),
@@ -44,15 +44,21 @@ export default async function RetiroMpPage({ searchParams }: { searchParams: Pro
     getUsuariosPorRol("ENCARGADO"),
     getUsuariosPorRol("MATERIA_PRIMA"),
     paraLlevarAPie(),
+    listarPresentaciones(),
+    bolsitasArmadas(db),
   ]);
   // Pedidos de material de las máquinas que el Encargado ya aprobó (cambios del 23/11/2026).
   const pedidosMaq = await pedidosDeMaterialPendientes({ soloAvisados: true });
   const pedidoElegido = pedidosMaq.find((p) => String(p.n.id) === sp.pedido)?.n ?? null;
+  // El pedido del operario ya viene en bolsas: el retiro se precarga igual (reunión 10/12/2026).
   const sugeridoPedido = (cicloId: number) => {
     if (!pedidoElegido || pedidoElegido.cicloId !== cicloId || !pedidoElegido.pedido?.length) return null;
-    const porMp = new Map<number, number>();
-    for (const x of pedidoElegido.pedido) porMp.set(x.materiaPrimaId, Math.round(((porMp.get(x.materiaPrimaId) ?? 0) + x.kg) * 1000) / 1000);
-    return [...porMp].map(([materiaPrimaId, kg]) => ({ materiaPrimaId, kg }));
+    return pedidoElegido.pedido.map((x) => ({
+      materiaPrimaId: x.materiaPrimaId,
+      kg: x.kg,
+      presentacionId: Number.isInteger(x.cantidad) ? x.presentacionId : null,
+      bolsas: Number.isInteger(x.cantidad) ? x.cantidad : null,
+    }));
   };
 
   // Por destino: producto, peso por pieza y receta de carga.
@@ -88,7 +94,7 @@ export default async function RetiroMpPage({ searchParams }: { searchParams: Pro
         id: t.id,
         etiqueta: `Tanda en cola · ${t.productoCodigo} · ${t.cantidad} u. · ${etiquetaInyectora(t.inyectora!)}${t.fecha ? ` · ${fmtFecha(t.fecha)}` : ""}${t.turno ? ` · ${etiquetaTurno(t.turno)}` : ""}`,
         piezasObjetivo: t.cantidad,
-        sugerido: l ? l.materiales.filter((m) => m.faltaKg > 0).map((m) => ({ materiaPrimaId: m.materiaPrimaId, kg: m.faltaKg })) : null,
+        sugerido: l ? l.materiales.filter((m) => m.faltaKg > 0).map((m) => ({ materiaPrimaId: m.materiaPrimaId, kg: m.faltaKg, presentacionId: m.presentacionId, bolsas: m.presentacionId ? m.faltaBolsas : null })) : null,
         ...datos(t.productoCodigo),
       };
     }),
@@ -148,6 +154,8 @@ export default async function RetiroMpPage({ searchParams }: { searchParams: Pro
           entregan={entregan.map((u) => ({ id: u.id, nombre: u.nombre }))}
           inicial={sp.ciclo ? `ciclo-${sp.ciclo}` : sp.tanda ? `tanda-${sp.tanda}` : null}
           usuarioId={usuario.id}
+          presentaciones={presentaciones}
+          armadas={Object.fromEntries(armadas)}
         />
       </section>
     </div>

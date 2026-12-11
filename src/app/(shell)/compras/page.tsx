@@ -91,7 +91,13 @@ export default async function ComprasPage({ searchParams }: { searchParams: Prom
 async function Pedidos({ pedidos, proveedores, gestiona }: { pedidos: FilaCompra[]; proveedores: Proveedor[]; gestiona: boolean }) {
   if (pedidos.length === 0) return <p className="aviso aviso-info">No hay pedidos de Materia prima para ejecutar.</p>;
   const situacion = await situacionCompraMp();
-  const orden = [...pedidos].sort((a, b) => ORDEN_ESTADO_COMPRA_MP[situacion.get(a.materiaPrimaId)?.estado ?? "OK"] - ORDEN_ESTADO_COMPRA_MP[situacion.get(b.materiaPrimaId)?.estado ?? "OK"] || a.id - b.id);
+  // Reunión 10/12/2026: los urgentes primero y resaltados.
+  const orden = [...pedidos].sort(
+    (a, b) =>
+      Number(b.urgente) - Number(a.urgente) ||
+      ORDEN_ESTADO_COMPRA_MP[situacion.get(a.materiaPrimaId)?.estado ?? "OK"] - ORDEN_ESTADO_COMPRA_MP[situacion.get(b.materiaPrimaId)?.estado ?? "OK"] ||
+      a.id - b.id,
+  );
   return (
     <section className="space-y-3">
       {gestiona && proveedores.length === 0 && (
@@ -106,16 +112,18 @@ async function Pedidos({ pedidos, proveedores, gestiona }: { pedidos: FilaCompra
       {orden.map((c) => {
         const s = situacion.get(c.materiaPrimaId);
         return (
-          <article key={c.id} className="panel">
+          <article key={c.id} className={`panel ${c.urgente ? "border-2 border-[var(--estado-critico-fg)] bg-[var(--estado-critico-bg)]" : ""}`}>
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <div className="text-base font-semibold">
+                  {c.urgente && <span className="badge-estado badge-critico mr-2">URGENTE</span>}
                   {c.materiaPrimaNombre} · {fmtPeso(c.cantidadKg)}
                 </div>
                 <div className="text-sm text-foreground-muted">
                   Pedido #{c.id} · {fmtFecha(c.fechaPedido)} · {c.creadoPorNombre}
-                  {c.observaciones ? ` · «${c.observaciones}»` : ""}
                 </div>
+                {/* Reunión 10/12/2026: la aclaración casi no se veía. */}
+                {c.observaciones && <p className="mt-2 rounded-lg bg-white px-3 py-2 text-base font-semibold text-foreground">«{c.observaciones}»</p>}
               </div>
               {s && s.estado !== "OK" && <span className={`badge-estado ${s.estado === "URGENTE" ? "badge-critico" : "badge-bajo"}`}>{ESTADO_COMPRA_MP_LABEL[s.estado]}</span>}
             </div>
@@ -139,7 +147,7 @@ async function Pedidos({ pedidos, proveedores, gestiona }: { pedidos: FilaCompra
                   </label>
                   <CamposMonto />
                   <label className="campo">
-                    <span>Entrega estimada</span>
+                    <span>Entrega que promete el proveedor</span>
                     <input name="fechaEntregaEstimada" type="date" className="input" />
                   </label>
                   <label className="campo">
@@ -225,11 +233,12 @@ async function Estado({
                     <span className="text-sm text-foreground-muted">
                       {" "}
                       · {fmtPeso(c.cantidadKg)} · {c.proveedor ?? "sin proveedor"} · pedida {fmtFecha(c.fechaPedido)}
-                      {c.fechaEntregaEstimada ? ` · entrega ${fmtFecha(c.fechaEntregaEstimada)}` : ""}
+                      {c.fechaEntregaEstimada ? ` · el proveedor la promete para el ${fmtFecha(c.fechaEntregaEstimada)}` : ""}
                       {c.montoTotal != null ? ` · ${fmtMonto(c.montoTotal, c.moneda)}` : ""}
                     </span>
                   </span>
                   <span className="flex flex-wrap items-center gap-1">
+                    {c.urgente && ABIERTAS.includes(c.estado) && <span className="badge-estado badge-critico">URGENTE</span>}
                     {c.recibidoKg > 0 && c.estado !== "ENTREGADA" && <span className="text-xs text-foreground-muted">recibido {fmtPeso(c.recibidoKg)}</span>}
                     {c.atrasada && c.estado !== "DEMORA" && <span className="badge-estado badge-critico">entrega vencida</span>}
                     <span className={`badge-estado ${BADGE_COMPRA[c.estado]}`}>{ESTADO_COMPRA_LABEL[c.estado]}</span>
@@ -301,8 +310,9 @@ async function Estado({
                         <input name="cantidadKg" inputMode="decimal" defaultValue={aInput(c.cantidadKg)} className="input" />
                       </label>
                       <label className="campo">
-                        <span>Entrega estimada</span>
+                        <span>Entrega que promete el proveedor</span>
                         <input name="fechaEntregaEstimada" type="date" defaultValue={c.fechaEntregaEstimada ?? ""} className="input" />
+                        <span className="campo-ayuda">Materia prima y el Encargado la ven para planificar los colores.</span>
                       </label>
                       <CamposMonto precioKg={c.precioKg} montoTotal={c.montoTotal} moneda={c.moneda} />
                       <label className="campo">
@@ -312,6 +322,10 @@ async function Estado({
                       <label className="campo sm:col-span-2">
                         <span>Observaciones</span>
                         <input name="observaciones" defaultValue={c.observaciones ?? ""} className="input" />
+                      </label>
+                      <input type="hidden" name="urgenteEnviado" value="1" />
+                      <label className="flex items-center gap-2 text-sm sm:col-span-2">
+                        <input type="checkbox" name="urgente" value="1" defaultChecked={c.urgente} /> Urgente
                       </label>
                       <label className="campo sm:col-span-2">
                         <span>Motivo del cambio (queda en el historial)</span>

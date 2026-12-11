@@ -85,6 +85,7 @@ export function OperacionesRetiro({
   puedeCargar = puedeOperar,
   puedeCorregir,
   mostrarSobrante = true,
+  sobranteSugerido = null,
 }: {
   r: RetiroVista;
   /** Ciclos en curso de la misma inyectora (destino de la carga). */
@@ -97,6 +98,8 @@ export function OperacionesRetiro({
   puedeCorregir: boolean;
   /** El sobrante se registra al cierre o en la devolución, no junto a la carga en tolva. */
   mostrarSobrante?: boolean;
+  /** Código de la mezcla cargada (reunión 10/12/2026): existente o el próximo correlativo. */
+  sobranteSugerido?: { id: number | null; codigo: string; nombre: string } | null;
 }) {
   const abierto = r.estado === "ABIERTO";
   const base = { retiroMaquinaId: r.id, cicloId: r.cicloId };
@@ -184,16 +187,16 @@ export function OperacionesRetiro({
       {abierto && puedeOperar && mostrarSobrante && r.totales.cargado > 0 && (
         <div className="rounded-md border border-border p-3">
           <div className="mb-1 text-xs font-medium text-foreground-muted">
-            Sobrante mezclado (material con master que se saca de la tolva): entra al depósito con su código de sobrante (la molienda entra por el Molino).
+            Sobrante mezclado (material con master que se saca de la tolva): queda a pie de máquina con su código de sobrante hasta que se pesa y se pasa al stock general.
+            Si la mezcla no tiene código, se crea solo con el número que sigue.
           </div>
           <Mini accion={sobranteAction} boton="Registrar sobrante" ocultos={base}>
-            <select name="materiaPrimaDestinoId" required defaultValue="" className="input w-80 text-xs" aria-label="Código de sobrante">
-              <option value="" disabled>
-                Código de sobrante…
-              </option>
+            <select name="materiaPrimaDestinoId" defaultValue={sobranteSugerido?.id ?? ""} className="input w-80 text-xs" aria-label="Código de sobrante">
+              {sobranteSugerido?.id == null && <option value="">{sobranteSugerido ? `Nuevo: ${sobranteSugerido.nombre} (se crea solo)` : "El de esta mezcla (se crea solo)"}</option>}
               {codigosSobrante.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.nombre}
+                  {c.id === sobranteSugerido?.id ? " (el de esta mezcla)" : ""}
                 </option>
               ))}
             </select>

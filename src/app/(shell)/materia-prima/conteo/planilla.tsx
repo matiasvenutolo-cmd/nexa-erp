@@ -55,10 +55,8 @@ export function PlanillaConteo({ filas, fecha }: { filas: Fila[]; fecha: string 
         Observaciones
         <input name="observaciones" className="input mt-1 w-full max-w-xl" placeholder="opcional" />
       </label>
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" name="ajustar" value="1" />
-        Ajustar el stock del sistema a lo contado (queda un movimiento de inventario por cada diferencia)
-      </label>
+      {/* Reunión 10/12/2026: el conteo pasa solo al stock general, sin tilde. */}
+      <p className="text-sm text-foreground-muted">Al guardar, el stock general queda igual a lo contado: cada diferencia queda como un movimiento de inventario con su motivo.</p>
       <div className="flex flex-wrap items-center gap-3">
         <button type="submit" className="btn btn-primary" disabled={pendiente || cargados === 0}>
           {pendiente ? "Guardando…" : `Guardar conteo${cargados ? ` (${cargados})` : ""}`}

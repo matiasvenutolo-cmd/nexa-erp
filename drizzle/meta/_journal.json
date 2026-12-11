@@ -141,6 +141,13 @@
       "when": 1796736706435,
       "tag": "0019_entrega_pallet",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796996731555,
+      "tag": "0020_bolsas_sobrante_compras",
+      "breakpoints": true
     }
   ]
 }

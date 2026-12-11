@@ -2,11 +2,11 @@ import Link from "next/link";
 import { puedeContarMp } from "@/lib/data/conteo-mp";
 import { listarMoliendas } from "@/lib/data/molino";
 import { redirect } from "next/navigation";
-import { pieDeMaquina } from "@/lib/data/maquina";
+import { pieDeMaquina, sobrantesAPie } from "@/lib/data/maquina";
 import { paraLlevarAPie } from "@/lib/data/llevar-mp";
 import { fraccionamientosRecientes, movimientosMp, stockMpPorUbicacion, MOTIVOS_AJUSTE_MP, MOTIVOS_DESCARTE_MP } from "@/lib/data/stock-mp";
-import { listarPresentaciones, presentacionesDe } from "@/lib/data/recetas";
-import { enBolsas, pedidosDeMaterialPendientes, relevosRecientes } from "@/lib/data/taller";
+import { listarPresentaciones } from "@/lib/data/recetas";
+import { pedidosDeMaterialPendientes, relevosRecientes } from "@/lib/data/taller";
 import { PedidosDeMaterial } from "@/components/pedidos-material";
 import { getUsuarioActual } from "@/lib/session";
 import {
@@ -19,9 +19,10 @@ import {
 import { ESTADO_COMPRA_MP_LABEL, ORDEN_ESTADO_COMPRA_MP, situacionCompraMp, type SituacionMp } from "@/lib/data/necesidad-mp";
 import { FormAccion } from "@/components/form-accion";
 import { solicitarCompraAction } from "@/app/actions/compras";
-import { ajusteMpAction, altaMpAction, bolsonAction, descarteMpAction, fraccionarAction } from "@/app/actions/materia-prima";
+import { ajusteMpAction, altaMpAction, bolsonAction, descarteMpAction, editarMpAction, fraccionarAction } from "@/app/actions/materia-prima";
 import { fmtDia, fmtFechaHora, fmtHora, fmtNumero, hoyISO } from "@/lib/format";
-import { fmtPeso } from "@/lib/presentaciones";
+import { aGramos, bolsasReales, fmtBolsasReales, fmtPeso } from "@/lib/presentaciones";
+import { pasarSobranteAction } from "@/app/actions/maquina";
 import { etiquetaInyectora } from "@/lib/inyectoras";
 
 const VISTAS = [
@@ -55,13 +56,17 @@ export default async function MateriaPrimaPage({
   const usuario = await getUsuarioActual();
   if (!puedeVerMateriaPrima(usuario.rol)) redirect("/tablero");
   const sp = await searchParams;
-  const vista: Vista = VISTAS.some((v) => v.id === sp.vista) ? (sp.vista as Vista) : "stock";
+  // Reunión 10/12/2026: Compras ve sólo el stock general, sin movimientos
+  // (para contestar cuánto hay).
+  const soloStock = usuario.rol === "COMPRAS";
+  const vista: Vista = !soloStock && VISTAS.some((v) => v.id === sp.vista) ? (sp.vista as Vista) : "stock";
   const retira = puedeRetirarMateriaPrima(usuario.rol);
-  const [stock, moliendasPorConfirmar, pedidosMaterial, llevar] = await Promise.all([
+  const [stock, moliendasPorConfirmar, pedidosMaterial, llevar, sobrantesPie] = await Promise.all([
     stockMpPorUbicacion(),
     puedeRecibirMolienda(usuario.rol) ? listarMoliendas({ estado: "ENTREGADA" }) : Promise.resolve([]),
     retira ? pedidosDeMaterialPendientes({ soloAvisados: true }) : Promise.resolve([]),
     retira ? paraLlevarAPie() : Promise.resolve([]),
+    retira ? sobrantesAPie() : Promise.resolve([]),
   ]);
   const pendientesLlevar = llevar.filter((l) => !l.completa && l.materiales.length > 0);
   const paraLlevar = pendientesLlevar.filter((l) => l.dia === "hoy" || l.dia === "atrasada").length;
@@ -106,6 +111,16 @@ export default async function MateriaPrimaPage({
         </p>
       )}
 
+      {sobrantesPie.length > 0 && vista !== "pie" && (
+        <p className="aviso aviso-alerta mb-4 text-sm">
+          Hay {sobrantesPie.length === 1 ? "1 sobrante" : `${sobrantesPie.length} sobrantes`} a pie de máquina para pesar y pasar al stock general:{" "}
+          <Link href="/materia-prima?vista=pie" className="font-semibold underline">
+            ver
+          </Link>
+          .
+        </p>
+      )}
+
       {moliendasPorConfirmar.length > 0 && (
         <p className="aviso aviso-alerta mb-4 text-sm">
           El molino entregó {moliendasPorConfirmar.length === 1 ? "1 bolsón" : `${moliendasPorConfirmar.length} bolsones`} de molienda: confirmá la recepción en{" "}
@@ -116,7 +131,7 @@ export default async function MateriaPrimaPage({
         </p>
       )}
 
-      <nav className="mb-5 flex gap-1 overflow-x-auto border-b border-border">
+      <nav className={`mb-5 flex gap-1 overflow-x-auto border-b border-border ${soloStock ? "hidden" : ""}`}>
         {VISTAS.map((v) => (
           <Link
             key={v.id}
@@ -128,7 +143,7 @@ export default async function MateriaPrimaPage({
         ))}
       </nav>
 
-      {vista === "stock" && <Stock stock={stock} sp={sp} pide={puedeIngresarMateriaPrima(usuario.rol)} />}
+      {vista === "stock" && <Stock stock={stock} sp={sp} pide={puedeIngresarMateriaPrima(usuario.rol)} conMovimientos={!soloStock} editaMateriales={puedeAltaMateriaPrima(usuario.rol)} />}
       {vista === "movimientos" && <Movimientos stock={stock} sp={sp} />}
       {vista === "pie" && <Pie />}
       {vista === "operaciones" && <Ajustes stock={stock} ajusta={puedeAjustarMateriaPrima(usuario.rol)} alta={puedeAltaMateriaPrima(usuario.rol)} corrige={puedeCorregirProduccionMp(usuario.rol)} />}
@@ -140,8 +155,20 @@ type Stock = Awaited<ReturnType<typeof stockMpPorUbicacion>>;
 
 const BADGE_ESTADO_MP: Record<SituacionMp["estado"], string> = { URGENTE: "badge-critico", PROXIMAMENTE: "badge-bajo", OK: "badge-ok" };
 
-async function Stock({ stock, sp, pide }: { stock: Stock; sp: { tipo?: string; texto?: string; alertas?: string }; pide: boolean }) {
-  const [movs, situacion] = await Promise.all([movimientosMp({ ubicacion: "deposito", limite: 15 }), situacionCompraMp()]);
+async function Stock({
+  stock,
+  sp,
+  pide,
+  conMovimientos,
+  editaMateriales,
+}: {
+  stock: Stock;
+  sp: { tipo?: string; texto?: string; alertas?: string };
+  pide: boolean;
+  conMovimientos: boolean;
+  editaMateriales: boolean;
+}) {
+  const [movs, situacion] = await Promise.all([conMovimientos ? movimientosMp({ ubicacion: "deposito", limite: 15 }) : Promise.resolve([]), situacionCompraMp()]);
   const tipo = TIPOS.some((t) => t.valor === sp.tipo) ? sp.tipo : undefined;
   const texto = sp.texto?.trim().toLowerCase();
   const soloAlertas = sp.alertas === "1";
@@ -173,6 +200,7 @@ async function Stock({ stock, sp, pide }: { stock: Stock; sp: { tipo?: string; t
           <input type="search" name="texto" defaultValue={sp.texto ?? ""} placeholder="Buscar material…" className="input w-56" />
         </form>
       </div>
+      {editaMateriales && <AgregarMaterial />}
       <div className="panel overflow-x-auto p-0">
         <table className="tabla">
           <thead>
@@ -195,9 +223,14 @@ async function Stock({ stock, sp, pide }: { stock: Stock; sp: { tipo?: string; t
                 <tr key={m.id}>
                   <td className="font-mono text-xs">{m.codigo}</td>
                   <td>
-                    <Link href={`/materia-prima/${m.id}`} className="font-semibold text-accent hover:underline">
-                      {m.nombre}
-                    </Link>
+                    {conMovimientos ? (
+                      <Link href={`/materia-prima/${m.id}`} className="font-semibold text-accent hover:underline">
+                        {m.nombre}
+                      </Link>
+                    ) : (
+                      <span className="font-semibold">{m.nombre}</span>
+                    )}
+                    {m.reemplazadoPor && <div className="text-xs font-semibold text-[var(--estado-bajo-fg)]">Reemplazado por {m.reemplazadoPor}: usar hasta terminar el stock</div>}
                   </td>
                   <td className="whitespace-nowrap text-right font-semibold tabular-nums">{peso(m.deposito)}</td>
                   <td className="whitespace-nowrap text-right tabular-nums">
@@ -225,9 +258,12 @@ async function Stock({ stock, sp, pide }: { stock: Stock; sp: { tipo?: string; t
                   </td>
                   <td className="text-right">
                     <div className="flex flex-wrap justify-end gap-1">
-                      <Link href={`/materia-prima/${m.id}`} className="btn btn-outline btn-sm">
-                        Lotes y certificados
-                      </Link>
+                      {conMovimientos && (
+                        <Link href={`/materia-prima/${m.id}`} className="btn btn-outline btn-sm">
+                          Lotes y certificados
+                        </Link>
+                      )}
+                      {editaMateriales && <EditarMaterial m={m} stock={stock} />}
                       {pide && m.tipo !== "MOLIENDA" && m.tipo !== "SOBRANTE" && (
                         <details className="relative">
                           <summary className="btn btn-ghost btn-sm list-none">Pedir a Compras</summary>
@@ -245,6 +281,10 @@ async function Stock({ stock, sp, pide }: { stock: Stock; sp: { tipo?: string; t
                                 </select>
                               </div>
                               <input name="observaciones" placeholder="Aclaración (opcional)" className="input" />
+                              {/* Reunión 10/12/2026: el urgente le aparece primero y resaltado a Compras. */}
+                              <label className="flex items-center gap-2 text-sm font-semibold">
+                                <input type="checkbox" name="urgente" value="1" /> Urgente
+                              </label>
                             </FormAccion>
                           </div>
                         </details>
@@ -261,18 +301,22 @@ async function Stock({ stock, sp, pide }: { stock: Stock; sp: { tipo?: string; t
         <b>Comprometido a producción:</b> lo que todavía necesitan las tandas planificadas y en curso (primero se usa lo que ya está a pie de máquina).{" "}
         <b>Compra urgente:</b> el stock general no alcanza para eso. <b>Compra próximamente:</b> lo que queda no cubre los pedidos sin planificar más el margen del material (Panel admin → Stock; si no tiene, su mínimo).
       </p>
-      <p className="text-xs text-foreground-muted">
-        {visibles.length} de {stock.length}. Al entrar a cada material se ven sus lotes, certificados y movimientos. Ingresos, salidas a pie de máquina y devoluciones: pestaña Movimientos (filtrá «Stock general»).
-      </p>
-      <section className="panel overflow-x-auto p-0">
-        <div className="flex items-center justify-between px-5 pt-4">
-          <h2 className="panel-titulo mb-0 w-auto border-0">Últimos movimientos del stock general</h2>
-          <Link href="/materia-prima?vista=movimientos&ubic=deposito" className="text-xs font-semibold text-accent hover:underline">
-            Ver todos →
-          </Link>
-        </div>
-        <TablaMovs movs={movs} />
-      </section>
+      {conMovimientos && (
+        <p className="text-xs text-foreground-muted">
+          {visibles.length} de {stock.length}. Al entrar a cada material se ven sus lotes, certificados y movimientos. Ingresos, salidas a pie de máquina y devoluciones: pestaña Movimientos (filtrá «Stock general»).
+        </p>
+      )}
+      {conMovimientos && (
+        <section className="panel overflow-x-auto p-0">
+          <div className="flex items-center justify-between px-5 pt-4">
+            <h2 className="panel-titulo mb-0 w-auto border-0">Últimos movimientos del stock general</h2>
+            <Link href="/materia-prima?vista=movimientos&ubic=deposito" className="text-xs font-semibold text-accent hover:underline">
+              Ver todos →
+            </Link>
+          </div>
+          <TablaMovs movs={movs} />
+        </section>
+      )}
     </section>
   );
 }
@@ -364,21 +408,80 @@ async function Movimientos({ stock, sp }: { stock: Stock; sp: { desde?: string; 
 }
 
 async function Pie() {
-  const [pie, { novedades, excepciones }, presentaciones, movs] = await Promise.all([pieDeMaquina(), relevosRecientes(15), listarPresentaciones(), movimientosMp({ ubicacion: "pie", limite: 20 })]);
+  const [pie, { novedades, excepciones }, movs, sobrantes] = await Promise.all([pieDeMaquina(), relevosRecientes(15), movimientosMp({ ubicacion: "pie", limite: 20 }), sobrantesAPie()]);
   // Indicadores: qué debería haber junto a cada inyectora según los movimientos
-  // registrados (saldo calculado, no un conteo físico).
-  const porIny = new Map<string, Map<number, { nombre: string; tipo: string; kg: number }>>();
+  // registrados (saldo calculado, no un conteo físico). Reunión 10/12/2026: con
+  // las bolsas reales que se llevaron, no una combinación calculada.
+  const porIny = new Map<string, Map<number, { nombre: string; tipo: string; lineas: Parameters<typeof bolsasReales>[0] }>>();
   for (const r of pie)
     for (const l of r.lineas) {
       if (l.anulado || l.saldo.pie <= 0) continue;
       const m = porIny.get(r.inyectora) ?? new Map();
-      const a = m.get(l.materiaPrimaId) ?? { nombre: l.materiaPrimaNombre, tipo: l.materiaPrimaTipo, kg: 0 };
-      a.kg = Math.round((a.kg + l.saldo.pie) * 1000) / 1000;
+      const a = m.get(l.materiaPrimaId) ?? { nombre: l.materiaPrimaNombre, tipo: l.materiaPrimaTipo, lineas: [] };
+      a.lineas.push({ kg: l.saldo.pie, presentacionId: l.presentacionId, presentacion: l.presentacionNombre, kgPres: l.kgPresentacion });
       m.set(l.materiaPrimaId, a);
       porIny.set(r.inyectora, m);
     }
+  // Copolímero (y demás materiales) y master por separado: sumados no dicen nada (reunión 10/12/2026).
+  const tot = (r: (typeof pie)[number], k: "retirado" | "cargado" | "devuelto" | "pie") => {
+    const suma = (master: boolean) => r.lineas.filter((l) => (l.materiaPrimaTipo === "MASTER") === master).reduce((t, l) => (aGramos(t) + aGramos(l.saldo[k])) / 1000, 0);
+    return { base: suma(false), master: suma(true) };
+  };
+  const Celda = ({ v }: { v: { base: number; master: number } }) => (
+    <>
+      <div>{fmtPeso(v.base)}</div>
+      {v.master > 0 && <div className="text-xs text-foreground-muted">master {fmtPeso(v.master)}</div>}
+    </>
+  );
   return (
     <div className="space-y-5">
+      {sobrantes.length > 0 && (
+        <section className="panel overflow-x-auto p-0">
+          <div className="px-5 pt-4">
+            <h2 className="panel-titulo">Sobrantes a pie de máquina · pesar y pasar al stock general</h2>
+            <p className="mb-3 text-xs text-foreground-muted">Material mezclado que el operario bajó de la tolva al terminar. Pesalo: si la balanza da distinto, la diferencia queda registrada con el motivo.</p>
+          </div>
+          <table className="tabla">
+            <thead>
+              <tr>
+                <th>Código</th>
+                <th>Inyectora · producción</th>
+                <th className="text-right">Informado</th>
+                <th>Pesar y pasar</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sobrantes.map((x) => (
+                <tr key={x.id}>
+                  <td>
+                    <span className="font-semibold">{x.nombre}</span>
+                    <div className="text-xs text-foreground-muted">
+                      {fmtFechaHora(x.fecha)} · {x.usuarioNombre}
+                    </div>
+                  </td>
+                  <td>
+                    {etiquetaInyectora(x.inyectora)}
+                    {x.cicloId ? ` · #${x.cicloId}` : ""}
+                  </td>
+                  <td className="text-right tabular-nums">{fmtPeso(x.kg)}</td>
+                  <td>
+                    <FormAccion accion={pasarSobranteAction} ocultos={{ movimientoMaquinaId: x.id }} boton="Pasar al stock general" claseBoton="btn btn-primary btn-sm" className="flex flex-wrap items-end gap-2">
+                      <label className="campo w-28">
+                        <span>Kg en la balanza</span>
+                        <input name="kgPesado" required inputMode="decimal" defaultValue={String(x.kg).replace(".", ",")} className="input" />
+                      </label>
+                      <label className="campo min-w-40 flex-1">
+                        <span>Motivo si da distinto</span>
+                        <input name="motivo" className="input" />
+                      </label>
+                    </FormAccion>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
       {porIny.size === 0 ? (
         <p className="panel text-sm text-foreground-muted">No hay material a pie de máquina.</p>
       ) : (
@@ -386,13 +489,16 @@ async function Pie() {
           <section key={iny} className="space-y-2">
             <h2 className="panel-titulo">{etiquetaInyectora(iny)} · debería haber junto a la máquina</h2>
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-              {[...mats.entries()].map(([id, m]) => (
-                <div key={id} className="stat-card">
-                  <div className="stat-label">{m.nombre}</div>
-                  <div className="stat-valor text-lg">{enBolsas(m.kg, presentacionesDe(presentaciones, { id, tipo: m.tipo })) ?? fmtPeso(m.kg, { gramos: m.tipo === "MASTER" })}</div>
-                  <div className="text-xs text-foreground-muted">{fmtPeso(m.kg, { gramos: m.tipo === "MASTER" && m.kg < 10 })}</div>
-                </div>
-              ))}
+              {[...mats.entries()].map(([id, m]) => {
+                const kg = m.lineas.reduce((t, l) => (aGramos(t) + aGramos(l.kg)) / 1000, 0);
+                return (
+                  <div key={id} className="stat-card">
+                    <div className="stat-label">{m.nombre}</div>
+                    <div className="stat-valor text-lg">{fmtBolsasReales(bolsasReales(m.lineas)) ?? fmtPeso(kg)}</div>
+                    <div className="text-xs text-foreground-muted">{fmtPeso(kg)}</div>
+                  </div>
+                );
+              })}
             </div>
           </section>
         ))
@@ -401,7 +507,7 @@ async function Pie() {
       <section className="panel overflow-x-auto p-0">
         <div className="px-5 pt-4">
           <h2 className="panel-titulo">Retiros abiertos (traslados del stock general al pie de máquina)</h2>
-          <p className="mb-3 text-xs text-foreground-muted">Material retirado del depósito y todavía no cargado, devuelto ni justificado. Sigue abierto entre turnos hasta conciliar.</p>
+          <p className="mb-3 text-xs text-foreground-muted">Material retirado del depósito y todavía no cargado, devuelto ni justificado. Sigue abierto entre turnos hasta conciliar. El master va aparte.</p>
         </div>
         <table className="tabla">
           <thead>
@@ -432,10 +538,18 @@ async function Pie() {
                     <div className="text-xs font-semibold text-[var(--estado-bajo-fg)]">La producción terminó: si no es de la receta de la próxima tanda, devolvelo («Devolver sin mezclar»).</div>
                   )}
                 </td>
-                <td className="text-right tabular-nums">{fmtNumero(r.totales.retirado, 3)} kg</td>
-                <td className="text-right tabular-nums">{fmtNumero(r.totales.cargado, 3)} kg</td>
-                <td className="text-right tabular-nums">{fmtNumero(r.totales.devuelto, 3)} kg</td>
-                <td className={`text-right font-semibold tabular-nums ${r.totales.pie > 0 ? "text-[var(--estado-bajo-fg)]" : ""}`}>{fmtNumero(r.totales.pie, 3)} kg</td>
+                <td className="text-right tabular-nums">
+                  <Celda v={tot(r, "retirado")} />
+                </td>
+                <td className="text-right tabular-nums">
+                  <Celda v={tot(r, "cargado")} />
+                </td>
+                <td className="text-right tabular-nums">
+                  <Celda v={tot(r, "devuelto")} />
+                </td>
+                <td className={`text-right font-semibold tabular-nums ${r.totales.pie > 0 ? "text-[var(--estado-bajo-fg)]" : ""}`}>
+                  <Celda v={tot(r, "pie")} />
+                </td>
               </tr>
             ))}
             {pie.length === 0 && (
@@ -504,7 +618,8 @@ async function Ajustes({ stock, ajusta, alta, corrige }: { stock: Stock; ajusta:
   const [presentaciones, fracc] = await Promise.all([listarPresentaciones(), fraccionamientosRecientes(10)]);
   const masters = stock.filter((m) => m.tipo === "MASTER");
   const moliendas = stock.filter((m) => m.tipo === "MOLIENDA" || m.tipo === "SOBRANTE");
-  if (!ajusta && !alta) return <p className="panel text-sm text-foreground-muted">Los ajustes los registra Materia prima; las correcciones, Supervisión o Gerencia.</p>;
+  void alta;
+  if (!ajusta && !corrige) return <p className="panel text-sm text-foreground-muted">Los ajustes los registra Materia prima; las correcciones, Supervisión o Gerencia.</p>;
   return (
     <div className="grid gap-5 lg:grid-cols-2">
       <section className="panel">
@@ -675,40 +790,6 @@ async function Ajustes({ stock, ajusta, alta, corrige }: { stock: Stock; ajusta:
           )}
         </section>
       )}
-      {alta && (
-        <section className="panel">
-          <h2 className="panel-titulo">Alta de material</h2>
-          <p className="mb-3 text-xs text-foreground-muted">Un color nuevo de master, o un material que resulta de una mezcla (ej. «polipropileno con master negro»): se identifica como tal para no confundirlo con material virgen.</p>
-          <FormAccion accion={altaMpAction} boton="Dar de alta" className="space-y-3">
-            <div className="grid grid-cols-3 gap-2">
-              <label className="campo">
-                <span>Código</span>
-                <input name="codigoInterno" required placeholder="A15" className="input" />
-              </label>
-              <label className="campo col-span-2">
-                <span>Nombre</span>
-                <input name="nombre" required placeholder="A15-Master violeta 3360" className="input" />
-              </label>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <label className="campo">
-                <span>Tipo</span>
-                <select name="tipo" required className="input" defaultValue="MASTER">
-                  <option value="VIRGEN">Materia prima virgen</option>
-                  <option value="MASTER">Master</option>
-                  <option value="SOBRANTE">Sobrante (mezcla con master)</option>
-                  <option value="MOLIENDA">Molienda</option>
-                </select>
-              </label>
-              <label className="campo">
-                <span>Proveedor</span>
-                <input name="proveedor" className="input" />
-              </label>
-            </div>
-            <input name="motivo" placeholder="Motivo (queda en el historial)" className="input" />
-          </FormAccion>
-        </section>
-      )}
       {corrige && (
         <section className="panel">
           <h2 className="panel-titulo">Corrección autorizada (Supervisión o Gerencia)</h2>
@@ -776,5 +857,88 @@ function TablaMovs({ movs }: { movs: Awaited<ReturnType<typeof movimientosMp>> }
         )}
       </tbody>
     </table>
+  );
+}
+
+/** Reunión 10/12/2026: alta de materiales desde el listado de stock (Materia prima, Supervisión y Gerencia). */
+function AgregarMaterial() {
+  return (
+    <details className="panel">
+      <summary className="cursor-pointer font-semibold text-brand-azul">+ Agregar material</summary>
+      <p className="mt-2 text-xs text-foreground-muted">
+        Un material nuevo (ej. el que reemplaza al Plastomer) o un color nuevo de master. Si reemplaza a otro, marcalo en el material viejo con «Editar»: el viejo sigue activo
+        mientras le quede stock.
+      </p>
+      <FormAccion accion={altaMpAction} boton="Dar de alta" className="mt-3 grid gap-3 sm:grid-cols-4">
+        <label className="campo">
+          <span>Código</span>
+          <input name="codigoInterno" required placeholder="42" className="input" />
+        </label>
+        <label className="campo sm:col-span-2">
+          <span>Nombre</span>
+          <input name="nombre" required placeholder="42-Polipropileno copolímero …" className="input" />
+        </label>
+        <label className="campo">
+          <span>Tipo</span>
+          <select name="tipo" required className="input" defaultValue="VIRGEN">
+            <option value="VIRGEN">Materia prima virgen</option>
+            <option value="MASTER">Master</option>
+            <option value="SOBRANTE">Sobrante (mezcla con master)</option>
+            <option value="MOLIENDA">Molienda</option>
+          </select>
+        </label>
+        <label className="campo">
+          <span>Proveedor</span>
+          <input name="proveedor" className="input" />
+        </label>
+        <label className="campo sm:col-span-3">
+          <span>Motivo (queda en el historial)</span>
+          <input name="motivo" className="input" />
+        </label>
+      </FormAccion>
+    </details>
+  );
+}
+
+function EditarMaterial({ m, stock }: { m: Stock[number]; stock: Stock }) {
+  const otros = stock.filter((x) => x.id !== m.id && x.tipo === m.tipo);
+  return (
+    <details className="relative">
+      <summary className="btn btn-ghost btn-sm list-none">Editar</summary>
+      <div className="absolute right-0 z-10 mt-1 w-80 rounded-xl border border-border bg-white p-3 text-left shadow-lg">
+        <FormAccion accion={editarMpAction} ocultos={{ id: m.id, activoEnviado: 1 }} boton="Guardar" claseBoton="btn btn-primary btn-sm" className="space-y-2">
+          <div className="grid grid-cols-[5rem_1fr] gap-2">
+            <label className="campo">
+              <span>Código</span>
+              <input name="codigoInterno" defaultValue={m.codigo} required className="input" />
+            </label>
+            <label className="campo">
+              <span>Nombre</span>
+              <input name="nombre" defaultValue={m.nombre} required className="input" />
+            </label>
+          </div>
+          <label className="campo">
+            <span>Proveedor</span>
+            <input name="proveedor" defaultValue={m.proveedor ?? ""} className="input" />
+          </label>
+          <label className="campo">
+            <span>Reemplazado por</span>
+            <select name="reemplazadoPorId" defaultValue={m.reemplazadoPorId ?? ""} className="input">
+              <option value="">— (no se reemplaza)</option>
+              {otros.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.nombre}
+                </option>
+              ))}
+            </select>
+            <span className="campo-ayuda">Sigue activo y se puede usar hasta que se termine su stock.</span>
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" name="activo" value="1" defaultChecked /> Activo (para darlo de baja no tiene que tener stock)
+          </label>
+          <input name="motivo" placeholder="Motivo (queda en el historial)" className="input" />
+        </FormAccion>
+      </div>
+    </details>
   );
 }

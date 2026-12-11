@@ -27,10 +27,12 @@ import {
   certificadoCalidad,
   cicloMateriaPrima,
   cicloProduccion,
+  fraccionamientoMp,
   loteMp,
   materiaPrima,
   movimientoMaquina,
   partida,
+  presentacionMp,
   producto,
   retiroMaquina,
   retiroMp,
@@ -44,6 +46,7 @@ import { puedeCargarTolva, puedeRetirarMateriaPrima } from "@/lib/auth/permisos"
 import { registrarCambios, type Actor, type Resultado } from "@/lib/data/auditoria";
 import { INYECTORAS } from "@/lib/inyectoras";
 import { hoyISO } from "@/lib/format";
+import { aGramos, kgDe } from "@/lib/presentaciones";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Ejecutor = Tx | typeof db;
@@ -218,7 +221,50 @@ export async function saldosDeLineas(ex: Ejecutor, retiroMpIds: number[]): Promi
 // Movimiento A: retiro del depósito a pie de máquina
 // ---------------------------------------------------------------------------
 
-export type LineaRetiroInput = { materiaPrimaId: number; loteMpId: number | null; cantidadKg: number; codigoLeido?: string | null };
+/**
+ * Una línea del retiro. Reunión 10/12/2026: se registra por bolsa exacta
+ * (`presentacionId` + `bolsas`: «5 bolsitas de 375 g», «8 bolsas de 25 kg»);
+ * los kilos salen de las bolsas. Sin presentación, en kilos (remanentes).
+ */
+export type LineaRetiroInput = { materiaPrimaId: number; loteMpId: number | null; cantidadKg: number; codigoLeido?: string | null; presentacionId?: number | null; bolsas?: number | null };
+
+/**
+ * Bolsitas de master ya armadas en el depósito, por master y presentación
+ * (clave «mp:presentación»): lo fraccionado − lo retirado en esas bolsitas +
+ * lo devuelto de esos retiros. Son las que se eligen al retirar (reunión
+ * 10/12/2026).
+ */
+export async function bolsitasArmadas(ex: Ejecutor, mpIds?: number[]): Promise<Map<string, number>> {
+  const filtroMp = (col: typeof fraccionamientoMp.materiaPrimaId | typeof retiroMp.materiaPrimaId) => (mpIds ? inArray(col, mpIds.length ? mpIds : [-1]) : undefined);
+  const fr = await ex
+    .select({ mp: fraccionamientoMp.materiaPrimaId, pres: fraccionamientoMp.presentacionId, n: sql<number>`coalesce(sum(${fraccionamientoMp.cantidad}), 0)`.mapWith(Number) })
+    .from(fraccionamientoMp)
+    .where(filtroMp(fraccionamientoMp.materiaPrimaId))
+    .groupBy(fraccionamientoMp.materiaPrimaId, fraccionamientoMp.presentacionId);
+  const res = new Map<string, number>();
+  for (const f of fr) res.set(`${f.mp}:${f.pres}`, f.n);
+  if (res.size === 0) return res;
+  const lineas = await ex
+    .select({ id: retiroMp.id, mp: retiroMp.materiaPrimaId, pres: retiroMp.presentacionId, kg: retiroMp.cantidad, kgPres: presentacionMp.kg })
+    .from(retiroMp)
+    .innerJoin(presentacionMp, eq(retiroMp.presentacionId, presentacionMp.id))
+    .innerJoin(materiaPrima, eq(retiroMp.materiaPrimaId, materiaPrima.id))
+    .where(and(eq(retiroMp.anulado, false), eq(materiaPrima.tipo, "MASTER"), filtroMp(retiroMp.materiaPrimaId)));
+  if (lineas.length === 0) return res;
+  const devuelto = await ex
+    .select({ linea: movimientoMaquina.retiroMpId, kg: sql<number>`coalesce(sum(${movimientoMaquina.cantidad}), 0)`.mapWith(Number) })
+    .from(movimientoMaquina)
+    .where(and(inArray(movimientoMaquina.retiroMpId, lineas.map((l) => l.id)), eq(movimientoMaquina.tipo, "DEVOLUCION"), eq(movimientoMaquina.anulado, false)))
+    .groupBy(movimientoMaquina.retiroMpId);
+  for (const l of lineas) {
+    const k = `${l.mp}:${l.pres}`;
+    const g = aGramos(Number(l.kgPres));
+    if (!res.has(k) || g <= 0) continue;
+    const dev = devuelto.find((d) => d.linea === l.id)?.kg ?? 0;
+    res.set(k, (res.get(k) ?? 0) - Math.round(aGramos(Number(l.kg)) / g) + Math.floor(aGramos(dev) / g + 1e-9));
+  }
+  return res;
+}
 
 export type RetiroMaquinaInput = {
   cicloId: number | null;
@@ -244,6 +290,16 @@ export async function registrarRetiroMaquina(actor: Actor, input: RetiroMaquinaI
   if (!puedeRetirarMateriaPrima(actor.rol)) return { error: "No tenés permiso para retirar materia prima." };
   const lineas = input.lineas.filter((l) => l.materiaPrimaId);
   if (lineas.length === 0) return { error: "Agregá al menos un material." };
+  if (lineas.some((l) => l.presentacionId != null && (!Number.isInteger(l.bolsas) || (l.bolsas ?? 0) <= 0))) return { error: "Indicá cuántas bolsas enteras se llevan (lo suelto va en kilos)." };
+  // Por bolsa exacta: los kilos salen de las bolsas, no de lo que se escribió.
+  const presIds = [...new Set(lineas.map((l) => l.presentacionId).filter((x): x is number => x != null))];
+  const presentaciones = presIds.length ? await db.select().from(presentacionMp).where(inArray(presentacionMp.id, presIds)) : [];
+  for (const l of lineas) {
+    if (l.presentacionId == null) continue;
+    const p = presentaciones.find((x) => x.id === l.presentacionId);
+    if (!p) return { error: "La bolsa elegida no existe." };
+    l.cantidadKg = kgDe(l.bolsas!, Number(p.kg));
+  }
   if (lineas.some((l) => !Number.isFinite(l.cantidadKg) || l.cantidadKg <= 0)) return { error: "Cada material necesita una cantidad mayor que cero." };
   if (input.piezasPrevistas != null && (!Number.isInteger(input.piezasPrevistas) || input.piezasPrevistas <= 0)) {
     return { error: "Las piezas previstas tienen que ser un número entero mayor que cero." };
@@ -303,9 +359,27 @@ export async function registrarRetiroMaquina(actor: Actor, input: RetiroMaquinaI
       .returning();
 
     const lineaIds: number[] = [];
+    // Bolsitas de master: sólo las ya armadas en «Fraccionamiento de master».
+    const armadas = await bolsitasArmadas(tx, lineas.map((l) => l.materiaPrimaId));
     for (const l of lineas) {
       const [mp] = await tx.select().from(materiaPrima).where(eq(materiaPrima.id, l.materiaPrimaId));
       if (!mp) throw new ErrorRetiro("Materia prima no encontrada.");
+      if (l.presentacionId != null) {
+        const p = presentaciones.find((x) => x.id === l.presentacionId)!;
+        if (!(p.materiaPrimaId === mp.id || (p.materiaPrimaId == null && p.tipoMp === mp.tipo))) throw new ErrorRetiro(`${p.nombre} no es una presentación de ${mp.nombre}.`);
+        if (mp.tipo === "MASTER") {
+          const k = `${mp.id}:${p.id}`;
+          const hay = armadas.get(k) ?? 0;
+          if (l.bolsas! > hay) {
+            throw new ErrorRetiro(
+              hay > 0
+                ? `De ${mp.nombre} hay ${hay} ${hay === 1 ? "bolsita armada" : "bolsitas armadas"} de ${p.nombre.replace(/^bolsita\s*/i, "")}: no alcanzan para ${l.bolsas}. Registrá el fraccionamiento o llevá el resto en kilos.`
+                : `De ${mp.nombre} no hay bolsitas de ${p.nombre.replace(/^bolsita\s*/i, "")} armadas: registrá el fraccionamiento (Operaciones de stock) o llevalo en kilos.`,
+            );
+          }
+          armadas.set(k, hay - l.bolsas!);
+        }
+      }
       // Serializa los retiros de la misma MP (dos retiros simultáneos no superan el stock).
       const [s] = await tx
         .select({ cantidad: saldo.cantidad })
@@ -343,6 +417,7 @@ export async function registrarRetiroMaquina(actor: Actor, input: RetiroMaquinaI
           observaciones: input.observaciones?.trim() || null,
           retiroMaquinaId: cab.id,
           codigoLeido: l.codigoLeido?.replace(/\s+/g, "") || null,
+          presentacionId: l.presentacionId ?? null,
         })
         .returning();
       // Traslado depósito → pie de máquina: el material sigue siendo de la
@@ -558,7 +633,7 @@ export async function devolverADeposito(
 /** Códigos de depósito válidos para material mezclado que sale de la tolva. */
 export async function codigosDeSobrante() {
   return db
-    .select({ id: materiaPrima.id, codigo: materiaPrima.codigoInterno, nombre: materiaPrima.nombre, tipo: materiaPrima.tipo })
+    .select({ id: materiaPrima.id, codigo: materiaPrima.codigoInterno, nombre: materiaPrima.nombre, tipo: materiaPrima.tipo, composicion: materiaPrima.composicion })
     .from(materiaPrima)
     // Sólo códigos de sobrante: la molienda (reciclado de coladas y descartes)
     // entra por el Molino, no se mezcla con el sobrante (mejoras 22/10).
@@ -566,20 +641,88 @@ export async function codigosDeSobrante() {
     .then((filas) => filas.sort((a, b) => compararCodigoMp(a.codigo, b.codigo)));
 }
 
+/** «31-COPOLIMERO 2240 P» → «COPOLIMERO 2240 P». */
+const sinCodigo = (nombre: string) => nombre.replace(/^\s*[A-Za-z]{0,2}\d+\s*[-–]\s*/, "").trim();
+
+export type CodigoSobrante = { id: number | null; codigo: string; nombre: string; clave: string };
+
+/**
+ * Código de sobrante para lo que se cargó en la tolva (reunión 10/12/2026):
+ * el operario no tiene que buscarlo. Si ya existe uno creado por el sistema
+ * para esa mezcla, se reusa; si no, se propone el siguiente correlativo de
+ * sobrantes y molienda («411-sobrante COPOLIMERO 2240 P c/ Master Amarillo»).
+ */
+export async function codigoSobranteSugerido(ex: Ejecutor, mpIds: number[]): Promise<CodigoSobrante | null> {
+  const ids = [...new Set(mpIds)].sort((a, b) => a - b);
+  if (ids.length === 0) return null;
+  const clave = ids.join("+");
+  const [ya] = await ex
+    .select({ id: materiaPrima.id, codigo: materiaPrima.codigoInterno, nombre: materiaPrima.nombre })
+    .from(materiaPrima)
+    .where(and(eq(materiaPrima.tipo, "SOBRANTE"), eq(materiaPrima.activo, true), eq(materiaPrima.composicion, clave)));
+  if (ya) return { ...ya, clave };
+  const mps = await ex.select({ id: materiaPrima.id, nombre: materiaPrima.nombre, tipo: materiaPrima.tipo }).from(materiaPrima).where(inArray(materiaPrima.id, ids));
+  const bases = mps.filter((m) => m.tipo !== "MASTER").map((m) => sinCodigo(m.nombre));
+  const masters = mps.filter((m) => m.tipo === "MASTER").map((m) => sinCodigo(m.nombre));
+  const codigos = await ex.select({ codigo: materiaPrima.codigoInterno }).from(materiaPrima).where(inArray(materiaPrima.tipo, ["SOBRANTE", "MOLIENDA"]));
+  const max = Math.max(399, ...codigos.map((c) => (/^\d+$/.test(c.codigo.trim()) ? Number(c.codigo) : 0)));
+  const codigo = String(max + 1);
+  const nombre = `${codigo}-sobrante ${bases.join(" + ") || "mezcla"}${masters.length ? ` c/ ${masters.join(" + ")}` : ""}`;
+  return { id: null, codigo, nombre, clave };
+}
+
+/** Materiales cargados en tolva en un retiro (lo que forma el sobrante). */
+async function materialesCargados(ex: Ejecutor, retiroMaquinaIds: number[]): Promise<number[]> {
+  if (retiroMaquinaIds.length === 0) return [];
+  const filas = await ex
+    .selectDistinct({ mp: retiroMp.materiaPrimaId })
+    .from(movimientoMaquina)
+    .innerJoin(retiroMp, eq(movimientoMaquina.retiroMpId, retiroMp.id))
+    .where(and(inArray(movimientoMaquina.retiroMaquinaId, retiroMaquinaIds), eq(movimientoMaquina.tipo, "CARGA_TOLVA"), eq(movimientoMaquina.anulado, false)));
+  return filas.map((f) => f.mp);
+}
+
+/** Sugerencia de código de sobrante para un retiro (pantalla de Materia prima). */
+export async function sugerenciaSobranteDeRetiro(retiroMaquinaId: number) {
+  return codigoSobranteSugerido(db, await materialesCargados(db, [retiroMaquinaId]));
+}
+
+/** Sugerencia de código de sobrante para una producción (lo cargado en su tolva). */
+export async function sugerenciaSobranteDeCiclo(cicloId: number) {
+  const filas = await db
+    .selectDistinct({ mp: retiroMp.materiaPrimaId })
+    .from(movimientoMaquina)
+    .innerJoin(retiroMp, eq(movimientoMaquina.retiroMpId, retiroMp.id))
+    .where(and(eq(movimientoMaquina.cicloId, cicloId), eq(movimientoMaquina.tipo, "CARGA_TOLVA"), eq(movimientoMaquina.anulado, false)));
+  return codigoSobranteSugerido(db, filas.map((f) => f.mp));
+}
+
 /**
  * Material ya mezclado con master que se baja de la tolva: sale de "Tolva / en
- * proceso" (en la proporción de lo que se cargó) y entra al depósito con el
- * código de sobrante/molienda elegido — nunca como materia prima virgen. Queda
- * la composición en el registro.
+ * proceso" (en la proporción de lo que se cargó) y queda A PIE DE MÁQUINA con
+ * su código de sobrante — nunca como materia prima virgen — hasta que Materia
+ * prima lo pesa y lo pasa al stock general (reunión 10/12/2026). Queda la
+ * composición en el registro. Con `materiaPrimaDestinoId` null se usa el
+ * código de esa mezcla, y si no existe se crea con el siguiente correlativo.
  */
 export async function registrarSobrante(
   actor: Actor,
-  input: { retiroMaquinaId: number; materiaPrimaDestinoId: number; cantidadKg: number; cicloId?: number | null; observaciones?: string | null; token?: string | null },
-): Promise<Resultado & { id?: number; repetido?: boolean }> {
+  input: {
+    retiroMaquinaId: number;
+    materiaPrimaDestinoId: number | null;
+    cantidadKg: number;
+    cicloId?: number | null;
+    observaciones?: string | null;
+    token?: string | null;
+    /** El código automático sale de todo lo cargado en la producción (no sólo de este retiro). */
+    composicionDeCiclo?: boolean;
+  },
+): Promise<Resultado & { id?: number; repetido?: boolean; codigo?: string; creado?: boolean }> {
   // También el operario, al finalizar la producción (el sobrante se registra al cierre).
   if (!puedeCargarTolva(actor.rol)) return { error: "No tenés permiso para registrar sobrantes." };
   if (!Number.isFinite(input.cantidadKg) || input.cantidadKg <= 0) return { error: "La cantidad tiene que ser mayor que cero." };
   const ub = await ubicacionesMp();
+  const porCiclo = Boolean(input.composicionDeCiclo && input.cicloId);
   return db
     .transaction(async (tx) => {
       const ya = await porToken(tx, input.token);
@@ -587,22 +730,43 @@ export async function registrarSobrante(
       const [cab] = await tx.select().from(retiroMaquina).where(eq(retiroMaquina.id, input.retiroMaquinaId)).for("update");
       if (!cab) return { error: "Retiro no encontrado." };
       if (cab.estado !== "ABIERTO") return { error: `El retiro ${numeroRetiro(cab.id)} está cerrado.` };
-      const [destino] = await tx.select().from(materiaPrima).where(eq(materiaPrima.id, input.materiaPrimaDestinoId));
-      if (!destino || destino.tipo !== "SOBRANTE") {
-        return { error: "Elegí un código de sobrante: la molienda entra por el Molino y no se mezcla con el sobrante." };
-      }
       const movs = await tx
         .select({ id: movimientoMaquina.id, tipo: movimientoMaquina.tipo, cantidad: movimientoMaquina.cantidad, mpId: retiroMp.materiaPrimaId, mp: materiaPrima.nombre, movimientoId: movimientoMaquina.movimientoId })
         .from(movimientoMaquina)
         .leftJoin(retiroMp, eq(movimientoMaquina.retiroMpId, retiroMp.id))
         .leftJoin(materiaPrima, eq(retiroMp.materiaPrimaId, materiaPrima.id))
-        .where(and(eq(movimientoMaquina.retiroMaquinaId, cab.id), eq(movimientoMaquina.anulado, false)));
+        .where(
+          and(
+            // Al terminar la producción, lo cargado puede venir de varios retiros (el
+            // copolímero de uno y el master de otro): cuenta todo lo de esa producción.
+            porCiclo ? eq(movimientoMaquina.cicloId, input.cicloId!) : eq(movimientoMaquina.retiroMaquinaId, cab.id),
+            eq(movimientoMaquina.anulado, false),
+          ),
+        );
       const cargas = movs.filter((m) => m.tipo === "CARGA_TOLVA");
       const cargado = cargas.reduce((t, m) => t + Number(m.cantidad), 0);
       const sobrantes = movs.filter((m) => m.tipo === "SOBRANTE").reduce((t, m) => t + Number(m.cantidad), 0);
       if (cargado <= EPS) return { error: "Este retiro no tiene material cargado en tolva: lo que está a pie de máquina se devuelve sin mezclar." };
       if (input.cantidadKg > cargado - sobrantes + EPS) {
-        return { error: `Del retiro se cargaron ${r3(cargado)} kg y ya se registraron ${r3(sobrantes)} kg de sobrante.` };
+        return { error: `${porCiclo ? "En esta producción" : "Del retiro"} se cargaron ${r3(cargado)} kg y ya se registraron ${r3(sobrantes)} kg de sobrante.` };
+      }
+      let destino: typeof materiaPrima.$inferSelect;
+      let creado = false;
+      if (input.materiaPrimaDestinoId != null) {
+        const [d] = await tx.select().from(materiaPrima).where(eq(materiaPrima.id, input.materiaPrimaDestinoId));
+        if (!d || d.tipo !== "SOBRANTE") return { error: "Elegí un código de sobrante: la molienda entra por el Molino y no se mezcla con el sobrante." };
+        destino = d;
+      } else {
+        const mpIds = cargas.map((c) => c.mpId!).filter(Boolean);
+        const sug = await codigoSobranteSugerido(tx, mpIds);
+        if (!sug) return { error: "No se pudo armar el código del sobrante." };
+        if (sug.id != null) {
+          [destino] = await tx.select().from(materiaPrima).where(eq(materiaPrima.id, sug.id));
+        } else {
+          [destino] = await tx.insert(materiaPrima).values({ codigoInterno: sug.codigo, nombre: sug.nombre, tipo: "SOBRANTE", composicion: sug.clave }).returning();
+          creado = true;
+          await registrarCambios(tx, actor.id, [{ entidad: "materia_prima", entidadId: destino.id, campo: "alta", anterior: null, nuevo: `${sug.codigo} · ${sug.nombre} (SOBRANTE, creado al registrar el sobrante)` }]);
+        }
       }
       const composicion = [...new Set(cargas.filter((m) => m.mp).map((m) => m.mp))].join(" + ");
       // De qué producción sale: la indicada o la última que recibió cargas de este retiro.
@@ -630,19 +794,20 @@ export async function registrarSobrante(
           token: input.token || null,
         })
         .returning();
+      // Queda a pie de máquina con su código: Materia prima lo pesa y lo pasa al stock general.
       const entradaId = await moverEnUbicacion(tx, {
-        depositoId: ub.deposito,
+        depositoId: ub.pie,
         tipo: "TRANSFORMACION",
         mpId: destino.id,
         delta: input.cantidadKg,
         origen: "TRANSFORMACION",
         origenId: m.id,
-        motivo: `Sobrante de tolva del retiro ${numeroRetiro(cab.id)} · composición: ${composicion}`,
+        motivo: `Sobrante de tolva del retiro ${numeroRetiro(cab.id)} · inyectora ${cab.inyectora} · composición: ${composicion} · queda a pie de máquina para pesar`,
         usuarioId: actor.id,
       });
       // Si la producción sigue en curso, el material sale de la tolva en la
       // proporción de lo cargado. Si ya cerró, su consumo ya se registró: el
-      // sobrante entra al depósito y corrige ese consumo (no hay nada en tolva).
+      // sobrante entra y corrige ese consumo (no hay nada en tolva).
       const cargasUbic = enCurso ? cargas.filter((c) => c.movimientoId != null) : [];
       if (cargasUbic.length) {
         const porMp = new Map<number, { kg: number; nombre: string }>();
@@ -671,7 +836,101 @@ export async function registrarSobrante(
         }
       }
       await tx.update(movimientoMaquina).set({ movimientoId: entradaId }).where(eq(movimientoMaquina.id, m.id));
-      return { id: m.id };
+      return { id: m.id, codigo: `${destino.codigoInterno} · ${destino.nombre}`, creado };
+    })
+    .catch((e) => {
+      if (e instanceof ErrorStock) return { error: e.message };
+      throw e;
+    });
+}
+
+/** Sobrantes que esperan a pie de máquina que Materia prima los pese. */
+export async function sobrantesAPie() {
+  const filas = await db
+    .select({
+      id: movimientoMaquina.id,
+      kg: movimientoMaquina.cantidad,
+      fecha: movimientoMaquina.fecha,
+      cicloId: movimientoMaquina.cicloId,
+      observaciones: movimientoMaquina.observaciones,
+      inyectora: retiroMaquina.inyectora,
+      retiroMaquinaId: retiroMaquina.id,
+      materiaPrimaId: materiaPrima.id,
+      codigo: materiaPrima.codigoInterno,
+      nombre: materiaPrima.nombre,
+      usuarioNombre: usuario.nombre,
+    })
+    .from(movimientoMaquina)
+    .innerJoin(retiroMaquina, eq(movimientoMaquina.retiroMaquinaId, retiroMaquina.id))
+    .innerJoin(materiaPrima, eq(movimientoMaquina.materiaPrimaDestinoId, materiaPrima.id))
+    .innerJoin(usuario, eq(movimientoMaquina.usuarioId, usuario.id))
+    .where(and(eq(movimientoMaquina.tipo, "SOBRANTE"), eq(movimientoMaquina.anulado, false), isNull(movimientoMaquina.pasadoEn)))
+    .orderBy(asc(movimientoMaquina.fecha));
+  return filas.map((f) => ({ ...f, kg: Number(f.kg), retiro: numeroRetiro(f.retiroMaquinaId) }));
+}
+
+/**
+ * Materia prima pesa el sobrante y lo pasa del pie de máquina al stock general
+ * (reunión 10/12/2026). Si la balanza da distinto de lo que informó el
+ * operario, la diferencia queda como ajuste con el motivo.
+ */
+export async function pasarSobranteAlStock(
+  actor: Actor,
+  input: { movimientoMaquinaId: number; kgPesado: number; motivo?: string | null },
+): Promise<Resultado & { diferencia?: number }> {
+  if (!puedeRetirarMateriaPrima(actor.rol)) return { error: "El sobrante lo pesa y lo pasa Materia prima." };
+  if (!Number.isFinite(input.kgPesado) || input.kgPesado < 0) return { error: "Indicá los kg que dio la balanza." };
+  const ub = await ubicacionesMp();
+  return db
+    .transaction(async (tx) => {
+      const [m] = await tx.select().from(movimientoMaquina).where(eq(movimientoMaquina.id, input.movimientoMaquinaId)).for("update");
+      if (!m || m.tipo !== "SOBRANTE" || m.anulado) return { error: "Sobrante no encontrado." };
+      if (m.pasadoEn) return { error: "Ese sobrante ya se pasó al stock general." };
+      const [mp] = await tx.select().from(materiaPrima).where(eq(materiaPrima.id, m.materiaPrimaDestinoId!));
+      const declarado = Number(m.cantidad);
+      const dif = r3(input.kgPesado - declarado);
+      if (Math.abs(dif) > EPS && !input.motivo?.trim()) return { error: `La balanza da ${dif > 0 ? "más" : "menos"} de lo que informó el operario: indicá el motivo.` };
+      // Del pie de máquina sale lo que se registró; al stock general entra lo pesado.
+      const hayEnPie = await tx
+        .select({ cantidad: saldo.cantidad })
+        .from(saldo)
+        .where(and(eq(saldo.depositoId, ub.pie), eq(saldo.materiaPrimaId, mp.id)))
+        .then((r) => Number(r[0]?.cantidad ?? 0));
+      const sale = Math.min(declarado, hayEnPie);
+      if (sale > EPS) {
+        await trasladarMp(tx, {
+          desdeId: ub.pie,
+          haciaId: ub.deposito,
+          mpId: mp.id,
+          kg: sale,
+          origen: "TRANSFORMACION",
+          origenId: m.id,
+          motivo: `Sobrante pesado y pasado al stock general · retiro ${numeroRetiro(m.retiroMaquinaId)}`,
+          usuarioId: actor.id,
+          nombreMp: mp.nombre,
+          nombreDesde: "A pie de máquina",
+        });
+      }
+      const ajuste = r3(input.kgPesado - sale);
+      if (Math.abs(ajuste) > EPS) {
+        await moverEnUbicacion(tx, {
+          depositoId: ub.deposito,
+          tipo: "AJUSTE",
+          mpId: mp.id,
+          delta: ajuste,
+          origen: "DIFERENCIA_BALANZA",
+          origenId: m.id,
+          motivo: `Pesada del sobrante (informado ${declarado} kg, balanza ${input.kgPesado} kg)${input.motivo?.trim() ? `: ${input.motivo.trim()}` : ""}`,
+          usuarioId: actor.id,
+          nombreMp: mp.nombre,
+          nombreUbicacion: "En el stock general",
+        });
+      }
+      await tx.update(movimientoMaquina).set({ pasadoEn: new Date(), pasadoPorId: actor.id, kgPesado: String(input.kgPesado) }).where(eq(movimientoMaquina.id, m.id));
+      await registrarCambios(tx, actor.id, [
+        { entidad: "movimiento_maquina", entidadId: m.id, campo: "sobrante pasado al stock general", anterior: `${declarado} kg a pie de máquina`, nuevo: `${input.kgPesado} kg en el stock general`, motivo: input.motivo },
+      ]);
+      return { diferencia: dif };
     })
     .catch((e) => {
       if (e instanceof ErrorStock) return { error: e.message };
@@ -807,11 +1066,15 @@ export async function obtenerRetirosMaquina(filtro: { ids?: number[]; estado?: "
       certificadoNumero: certificadoCalidad.numeroCorrelativo,
       codigoLeido: retiroMp.codigoLeido,
       cantidad: retiroMp.cantidad,
+      presentacionId: retiroMp.presentacionId,
+      presentacionNombre: presentacionMp.nombre,
+      kgPresentacion: presentacionMp.kg,
       anulado: retiroMp.anulado,
       anuladoMotivo: retiroMp.anuladoMotivo,
     })
     .from(retiroMp)
     .innerJoin(materiaPrima, eq(retiroMp.materiaPrimaId, materiaPrima.id))
+    .leftJoin(presentacionMp, eq(retiroMp.presentacionId, presentacionMp.id))
     .leftJoin(loteMp, eq(retiroMp.loteMpId, loteMp.id))
     .leftJoin(certificadoCalidad, eq(loteMp.certificadoId, certificadoCalidad.id))
     .where(inArray(retiroMp.retiroMaquinaId, ids))
@@ -842,7 +1105,7 @@ export async function obtenerRetirosMaquina(filtro: { ids?: number[]; estado?: "
   return cabeceras.map((c) => {
     const ls = lineas
       .filter((l) => l.retiroMaquinaId === c.r.id)
-      .map((l) => ({ ...l, cantidad: Number(l.cantidad), saldo: saldos.get(l.id)! }));
+      .map((l) => ({ ...l, cantidad: Number(l.cantidad), kgPresentacion: l.kgPresentacion != null ? Number(l.kgPresentacion) : null, saldo: saldos.get(l.id)! }));
     const ms = movs.filter((m) => m.retiroMaquinaId === c.r.id).map((m) => ({ ...m, cantidad: Number(m.cantidad) }));
     const sobrante = ms.filter((m) => m.tipo === "SOBRANTE" && !m.anulado).reduce((t, m) => t + m.cantidad, 0);
     const tot = (k: keyof SaldoLinea) => r3(ls.reduce((t, l) => t + (l.saldo[k] as number), 0));

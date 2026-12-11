@@ -127,3 +127,57 @@ export function enBolsas(kg: number, pres: { nombre: string; kg: number }[]): st
 export function masterParaBase(kgBase: number, gPorKg: number): number {
   return Math.round(kgBase * gPorKg) / 1000;
 }
+
+/** Bolsas enteras de una presentación que hay en un saldo, y el resto suelto. */
+export type BolsasDe = { presentacionId: number; presentacion: string; kgPres: number; cantidad: number };
+
+/**
+ * Lo que hay físicamente a pie de máquina (reunión 10/12/2026): cada línea de
+ * retiro conserva la bolsa con la que se llevó, así que se muestran las bolsas
+ * reales («5 bolsitas de 375 g»), no una combinación calculada. Lo que se
+ * llevó en kilos, o el pedazo de una bolsa abierta, queda como suelto.
+ */
+export function bolsasReales(lineas: { kg: number; presentacionId: number | null; presentacion: string | null; kgPres: number | null }[]): { bolsas: BolsasDe[]; sueltoKg: number } {
+  const porPres = new Map<number, BolsasDe>();
+  let suelto = 0;
+  for (const l of lineas) {
+    const g = aGramos(l.kg);
+    if (g <= 0) continue;
+    const pg = l.kgPres != null ? aGramos(l.kgPres) : 0;
+    if (l.presentacionId == null || pg <= 0) {
+      suelto += g;
+      continue;
+    }
+    const n = Math.floor(g / pg + 1e-9);
+    if (n > 0) {
+      const a = porPres.get(l.presentacionId) ?? { presentacionId: l.presentacionId, presentacion: l.presentacion ?? "", kgPres: l.kgPres!, cantidad: 0 };
+      a.cantidad += n;
+      porPres.set(l.presentacionId, a);
+    }
+    suelto += g - n * pg;
+  }
+  return { bolsas: [...porPres.values()].sort((a, b) => b.kgPres - a.kgPres), sueltoKg: suelto / 1000 };
+}
+
+/** «4 bolsitas de 900 g + 400 g sueltos». Null si no hay nada. */
+export function fmtBolsasReales(r: { bolsas: BolsasDe[]; sueltoKg: number }): string | null {
+  const partes = r.bolsas.filter((b) => b.cantidad > 0).map((b) => fmtPresentacion(b.cantidad, b.presentacion));
+  if (r.sueltoKg > 1e-6) partes.push(`${fmtPeso(r.sueltoKg)} sueltos`);
+  return partes.length ? partes.join(" + ") : null;
+}
+
+/**
+ * Cargas de receta que equivalen a lo cargado (reunión 10/12/2026: «si el
+ * operario carga 2 de copolímero y 2 de master, es la receta dos veces»).
+ * Compara kilos por material, así da igual con qué bolsas se armó. Devuelve
+ * el múltiplo entero (1, 2, 3…) o null si no es la receta repetida.
+ */
+export function multiploDeReceta(receta: Map<number, number>, cargado: Map<number, number>): number | null {
+  const ids = [...receta.keys()].filter((id) => aGramos(receta.get(id)!) > 0);
+  if (ids.length === 0) return null;
+  for (const [id, kg] of cargado) if (aGramos(kg) > 0 && !ids.includes(id)) return null;
+  const k = Math.round(aGramos(cargado.get(ids[0]) ?? 0) / aGramos(receta.get(ids[0])!));
+  if (k < 1) return null;
+  // Tolerancia de un gramo por material (redondeos de bolsas).
+  return ids.every((id) => Math.abs(aGramos(cargado.get(id) ?? 0) - k * aGramos(receta.get(id)!)) <= 1) ? k : null;
+}

@@ -316,7 +316,7 @@ async function Relevos({ revisa }: { revisa: boolean }) {
             </tr>
           </thead>
           <tbody>
-            {turnos.map(({ t, usuarioNombre, productoCodigo, revisadoPorNombre, cajas }) => (
+            {turnos.map(({ t, usuarioNombre, productoCodigo, revisadoPorNombre, cajas, pallets }) => (
               <tr key={t.id}>
                 <td>{fmtFechaHora(t.inicio)}</td>
                 <td>
@@ -338,8 +338,14 @@ async function Relevos({ revisa }: { revisa: boolean }) {
                     <span className="badge-estado badge-ok" title={fmtFechaHora(t.revisadoEn)}>
                       ✓ {revisadoPorNombre}
                     </span>
-                  ) : t.estado === "CERRADO" && revisa && cajas > 0 ? (
-                    <FormAccion accion={revisarTurnoAction} ocultos={{ turnoId: t.id }} boton={`Revisado / OK (${cajas} ${cajas === 1 ? "caja" : "cajas"})`} claseBoton="btn btn-outline btn-sm" className="flex" />
+                  ) : t.estado === "CERRADO" && revisa && cajas + pallets > 0 ? (
+                    <FormAccion
+                      accion={revisarTurnoAction}
+                      ocultos={{ turnoId: t.id }}
+                      boton={`Revisado / OK (${[cajas ? `${cajas} ${cajas === 1 ? "caja" : "cajas"}` : null, pallets ? `${pallets} ${pallets === 1 ? "pallet" : "pallets"}` : null].filter(Boolean).join(" + ")})`}
+                      claseBoton="btn btn-outline btn-sm"
+                      className="flex"
+                    />
                   ) : (
                     "—"
                   )}

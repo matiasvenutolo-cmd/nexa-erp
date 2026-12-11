@@ -8,7 +8,7 @@ import { turnoProduccion, usuario as usuarioT } from "@/lib/db/schema";
 import { asc, eq } from "drizzle-orm";
 import { etiquetaTurno } from "@/lib/data/planificacion";
 import { codigoDeUso, listarRetiros } from "@/lib/data/materia-prima";
-import { ciclosAbiertos, codigosDeSobrante, controlMaterialCiclo, obtenerRetirosMaquina } from "@/lib/data/maquina";
+import { ciclosAbiertos, codigosDeSobrante, controlMaterialCiclo, obtenerRetirosMaquina, sugerenciaSobranteDeCiclo } from "@/lib/data/maquina";
 import { getUsuarioActual } from "@/lib/session";
 import { puedeCancelarProduccion, puedeCargarTolva, puedeCerrarCiclo, puedeCorregirProduccionMp, puedeRetirarMateriaPrima, puedeVerMateriaPrima } from "@/lib/auth/permisos";
 import { reimprimirEtiquetaAction } from "@/app/actions/taller";
@@ -40,7 +40,7 @@ export default async function ProduccionDetallePage({ params, searchParams }: { 
   const producidoTurnos = turnos.reduce((t, x) => t + (x.t.piezas ?? 0), 0);
   const ultimoGolpes = [...turnos].reverse().find((x) => x.t.golpesFin != null)?.t.golpesFin ?? null;
   const abierto = ciclo.fechaFin == null;
-  const [cajas, legado, retiros, control, resumen, abiertos, sobrantes] = await Promise.all([
+  const [cajas, legado, retiros, control, resumen, abiertos, sobrantes, sobranteSugerido] = await Promise.all([
     cajasDeCiclo(ciclo.id),
     listarRetiros({ cicloId: ciclo.id }).then((rs) => rs.filter((r) => r.retiroMaquinaId == null)),
     obtenerRetirosMaquina({ cicloId: ciclo.id }),
@@ -48,6 +48,7 @@ export default async function ProduccionDetallePage({ params, searchParams }: { 
     abierto && ciclo.productoId ? resumenParaCiclo(ciclo.productoId) : Promise.resolve(null),
     ciclosAbiertos(),
     codigosDeSobrante(),
+    sugerenciaSobranteDeCiclo(ciclo.id),
   ]);
   const inyectora = ciclo.inyectora.replace(/inyectora/i, "").trim();
   const ciclosCarga = abiertos
@@ -190,6 +191,7 @@ export default async function ProduccionDetallePage({ params, searchParams }: { 
               puedeCargar={puedeCargar}
               puedeCorregir={puedeCorregir}
               mostrarSobrante={!abierto}
+              sobranteSugerido={sobranteSugerido}
             />
           </div>
         ))}

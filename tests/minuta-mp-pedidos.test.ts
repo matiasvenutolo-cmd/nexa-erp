@@ -157,7 +157,8 @@ describe("Materia prima: variantes del Excel", () => {
   });
 
   it("alta de material: Supervisión o Gerencia; un sobrante con master se identifica como tal", async () => {
-    expect((await altaMateriaPrima(s.usuarios.MATERIA_PRIMA, { codigoInterno: "411", nombre: "411-PP con master negro", tipo: "SOBRANTE" })).error).toMatch(/Supervisión o Gerencia/);
+    // Reunión 10/12/2026: Materia prima también da de alta; el Encargado no.
+    expect((await altaMateriaPrima(s.usuarios.ENCARGADO, { codigoInterno: "411", nombre: "411-PP con master negro", tipo: "SOBRANTE" })).error).toMatch(/Materia prima, Supervisión o Gerencia/);
     const r = await altaMateriaPrima(s.usuarios.SUPERVISOR, { codigoInterno: "411", nombre: "411-PP con master negro", tipo: "SOBRANTE", motivo: "Bajado de tolva por urgencia" });
     expect(r.error).toBeUndefined();
     expect((await altaMateriaPrima(s.usuarios.GERENCIA, { codigoInterno: "411", nombre: "otro", tipo: "SOBRANTE" })).error).toMatch(/Ya existe/);

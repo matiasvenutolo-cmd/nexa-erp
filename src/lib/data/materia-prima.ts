@@ -34,7 +34,7 @@ import {
 } from "@/lib/db/schema";
 import { getDepositoNexaId } from "@/lib/data/depositos";
 import { puedeIngresarMateriaPrima } from "@/lib/auth/permisos";
-import type { Actor, Resultado } from "@/lib/data/auditoria";
+import { registrarCambios, type Actor, type Resultado } from "@/lib/data/auditoria";
 import { disponibleDeLotes, registrarRetiroMaquina } from "@/lib/data/maquina";
 import { ABIERTAS, imputarIngresoACompra } from "@/lib/data/compras";
 
@@ -171,6 +171,8 @@ export async function listarLotes(filtro?: { materiaPrimaId?: number; soloConSal
       materiaPrimaId: materiaPrima.id,
       materiaPrimaNombre: materiaPrima.nombre,
       certificadoNumero: certificadoCalidad.numeroCorrelativo,
+      certificadoId: certificadoCalidad.id,
+      certificadoUrl: certificadoCalidad.archivoUrl,
       proveedor: certificadoCalidad.proveedor,
     })
     .from(loteMp)
@@ -266,4 +268,22 @@ export async function ciclosParaRetiro() {
     .leftJoin(partida, eq(cicloProduccion.partidaId, partida.id))
     .orderBy(desc(cicloProduccion.fechaInicio), desc(cicloProduccion.id))
     .limit(30);
+}
+
+/**
+ * Link al certificado escaneado (reunión 10/12/2026: Compras lo escanea y lo
+ * sube a una carpeta de Drive; Materia prima pega el link). Se puede cargar en
+ * el ingreso o después, cuando el escaneo está listo.
+ */
+export async function guardarLinkCertificado(actor: Actor, certificadoId: number, url: string | null): Promise<Resultado> {
+  if (!puedeIngresarMateriaPrima(actor.rol)) return { error: "El link del certificado lo carga Materia prima." };
+  const link = url?.trim() || null;
+  if (link && !/^https?:\/\/\S+$/i.test(link)) return { error: "Pegá el link completo (empieza con https://)." };
+  return db.transaction(async (tx) => {
+    const [c] = await tx.select().from(certificadoCalidad).where(eq(certificadoCalidad.id, certificadoId));
+    if (!c) return { error: "Certificado no encontrado." };
+    await tx.update(certificadoCalidad).set({ archivoUrl: link }).where(eq(certificadoCalidad.id, certificadoId));
+    await registrarCambios(tx, actor.id, [{ entidad: "certificado_calidad", entidadId: certificadoId, campo: "archivo_url", anterior: c.archivoUrl, nuevo: link }]);
+    return {};
+  });
 }

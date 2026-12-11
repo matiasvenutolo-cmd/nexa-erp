@@ -282,7 +282,9 @@ describe("Operario: arranca la tanda, carga desde pie de máquina, pausa y final
     expect(t.materialAlCierre).toMatch(/En tolva: Copolímero/);
     const r = await cerrarProduccionTaller(s.usuarios.OPERARIO, { cicloId, golpesFin: 560, sobrante: { materiaPrimaDestinoId: sobranteId, kg: 2 } });
     expect(r.error).toBeUndefined();
-    expect(await saldo(sobranteId, s.deposito.id)).toBe(2);
+    // Reunión 10/12/2026: el sobrante queda a pie de máquina hasta que Materia prima lo pesa.
+    expect(await saldo(sobranteId, ubic.pie)).toBe(2);
+    expect(r.sobrante).toMatch(/sobrante/i);
     expect(await saldo(s.materiaPrima.copo2240.id, ubic.proceso)).toBe(0);
     const [tanda] = await db().select().from(schema.tanda).where(eq(schema.tanda.id, tandaId));
     expect(tanda.estado).toBe("COMPLETADA");

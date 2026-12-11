@@ -100,9 +100,10 @@ export function puedeCrearProducto(rol: Rol): boolean {
   return ROLES_ESTRUCTURA.includes(rol);
 }
 
-/** Alta de materias primas y master (minuta 15/10: cambio estructural). */
+/** Alta y edición de materias primas y master (minuta 15/10: cambio
+ *  estructural). Reunión 10/12/2026: también el área de Materia prima. */
 export function puedeAltaMateriaPrima(rol: Rol): boolean {
-  return ROLES_ESTRUCTURA.includes(rol);
+  return ROLES_ESTRUCTURA.includes(rol) || rol === "MATERIA_PRIMA";
 }
 
 /** Cualquier usuario que registra operación puede informar un error de carga

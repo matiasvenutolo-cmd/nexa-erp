@@ -25,6 +25,8 @@ export type MaterialALlevar = {
   esMaster: boolean;
   /** Presentación con la que se arma (la más grande de la receta para ese material). */
   presentacion: string;
+  /** Presentación de la receta: el retiro se precarga en esas bolsas (reunión 10/12/2026). */
+  presentacionId: number | null;
   kgPresentacion: number;
   necesarioKg: number;
   llevadoKg: number;
@@ -95,6 +97,7 @@ export async function paraLlevarAPie(hoy = hoyISO()): Promise<TandaALlevar[]> {
         nombre: nombreCortoMp(m.nombre),
         esMaster: m.esMaster,
         presentacion: pres?.presentacionNombre ?? "",
+        presentacionId: pres?.presentacionId ?? null,
         kgPresentacion: kgPres,
         necesarioKg: necesario,
         llevadoKg: llevado,

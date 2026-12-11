@@ -12,6 +12,7 @@ export const BADGE_COMPRA: Record<FilaCompra["estado"], string> = {
   FALTANTE: "badge-critico",
   ENTREGADA: "badge-ok",
   CANCELADA: "bg-surface-muted text-foreground-muted",
+  STANDBY: "badge-bajo",
 };
 
 export function fmtMonto(v: number | null, moneda: Moneda): string {

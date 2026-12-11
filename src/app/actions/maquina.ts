@@ -3,6 +3,7 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { getUsuarioActual } from "@/lib/session";
+import { parseCantidadAR } from "@/lib/presentaciones";
 import {
   cargarEnTolva,
   cerrarRetiro,
@@ -11,6 +12,7 @@ import {
   numeroRetiro,
   registrarRetiroMaquina,
   registrarSobrante,
+  pasarSobranteAlStock,
   type LineaRetiroInput,
 } from "@/lib/data/maquina";
 import { anularLineaRetiro, anularMovimientoMaquina, corregirCierreCiclo, corregirIngresoLote, type CorreccionCierre } from "@/lib/data/correcciones";
@@ -109,14 +111,25 @@ export async function sobranteAction(_prev: EstadoMaquina, fd: FormData): Promis
   const retiroMaquinaId = num(fd, "retiroMaquinaId") ?? 0;
   const r = await registrarSobrante(usuario, {
     retiroMaquinaId,
-    materiaPrimaDestinoId: num(fd, "materiaPrimaDestinoId") ?? 0,
+    // Vacío = el código de esa mezcla (se crea con el siguiente correlativo si no existe).
+    materiaPrimaDestinoId: num(fd, "materiaPrimaDestinoId") || null,
     cantidadKg: num(fd, "cantidadKg") ?? NaN,
     observaciones: txt(fd, "observaciones"),
     token: txt(fd, "token"),
   });
   if (r.error) return { error: r.error };
   revalidar(num(fd, "cicloId"), retiroMaquinaId);
-  return { ok: r.repetido ? "Ese sobrante ya estaba registrado." : "Sobrante registrado e ingresado al depósito." };
+  return { ok: r.repetido ? "Ese sobrante ya estaba registrado." : `Sobrante registrado${r.creado ? " con un código nuevo" : ""} (${r.codigo}): queda a pie de máquina hasta que se pese y se pase al stock general.` };
+}
+
+export async function pasarSobranteAction(_prev: EstadoMaquina, fd: FormData): Promise<EstadoMaquina> {
+  const usuario = await getUsuarioActual();
+  const kg = parseCantidadAR(String(fd.get("kgPesado") ?? ""));
+  if (kg == null) return { error: "No se entienden los kg: escribí, por ejemplo, 12,5." };
+  const r = await pasarSobranteAlStock(usuario, { movimientoMaquinaId: num(fd, "movimientoMaquinaId") ?? 0, kgPesado: kg, motivo: txt(fd, "motivo") });
+  if (r.error) return { error: r.error };
+  revalidar(null, null);
+  return { ok: r.diferencia ? `Sobrante pasado al stock general, con ${r.diferencia > 0 ? "+" : ""}${r.diferencia} kg de diferencia de balanza.` : "Sobrante pasado al stock general." };
 }
 
 export async function cerrarRetiroAction(_prev: EstadoMaquina, fd: FormData): Promise<EstadoMaquina> {

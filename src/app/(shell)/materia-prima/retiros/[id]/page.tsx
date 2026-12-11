@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { ciclosAbiertos, codigosDeSobrante, obtenerRetirosMaquina } from "@/lib/data/maquina";
+import { ciclosAbiertos, codigosDeSobrante, obtenerRetirosMaquina, sugerenciaSobranteDeRetiro } from "@/lib/data/maquina";
 import { getUsuarioActual } from "@/lib/session";
 import { puedeCorregirProduccionMp, puedeRetirarMateriaPrima, puedeVerMateriaPrima } from "@/lib/auth/permisos";
 import { fmtFecha, fmtFechaHora, fmtNumero } from "@/lib/format";
@@ -13,7 +13,7 @@ export default async function RetiroDetallePage({ params }: { params: Promise<{ 
   const { id } = await params;
   const [r] = await obtenerRetirosMaquina({ ids: [Number(id)] });
   if (!r) notFound();
-  const [ciclos, sobrantes] = await Promise.all([ciclosAbiertos(), codigosDeSobrante()]);
+  const [ciclos, sobrantes, sugerido] = await Promise.all([ciclosAbiertos(), codigosDeSobrante(), sugerenciaSobranteDeRetiro(r.id)]);
   const delaInyectora = ciclos
     .filter((c) => c.inyectora.replace(/inyectora/i, "").trim() === r.inyectora)
     .map((c) => ({ id: c.id, etiqueta: `Producción #${c.id} · ${fmtFecha(c.fechaInicio)} · ${c.productoCodigo ?? "—"} · partida ${c.partidaNumero ?? "—"}` }));
@@ -73,6 +73,7 @@ export default async function RetiroDetallePage({ params }: { params: Promise<{ 
           r={r}
           ciclos={delaInyectora}
           codigosSobrante={sobrantes.map((s) => ({ id: s.id, codigo: s.codigo, nombre: s.nombre }))}
+          sobranteSugerido={sugerido}
           puedeOperar={puedeRetirarMateriaPrima(usuario.rol)}
           puedeCorregir={puedeCorregirProduccionMp(usuario.rol)}
         />

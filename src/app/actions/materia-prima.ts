@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { getUsuarioActual } from "@/lib/session";
-import { ingresarMateriaPrima } from "@/lib/data/materia-prima";
+import { guardarLinkCertificado, ingresarMateriaPrima } from "@/lib/data/materia-prima";
 import { ajustarStockMp, alertaCantidad, descartarMp, altaMateriaPrima, editarMateriaPrima, fraccionarMaster, ingresarBolsonMolienda, type TipoMp } from "@/lib/data/stock-mp";
 import { fmtPeso, parseCantidadAR } from "@/lib/presentaciones";
 import { registrarConteoMp, type LineaConteoInput } from "@/lib/data/conteo-mp";
@@ -123,7 +123,14 @@ export async function altaMpAction(_p: EstadoForm, fd: FormData): Promise<Estado
 
 export async function editarMpAction(_p: EstadoForm, fd: FormData): Promise<EstadoForm> {
   const u = await getUsuarioActual();
-  const r = await editarMateriaPrima(u, Number(fd.get("id")), { codigoInterno: String(fd.get("codigoInterno") ?? ""), nombre: String(fd.get("nombre") ?? ""), motivo: txt(fd, "motivo") });
+  const r = await editarMateriaPrima(u, Number(fd.get("id")), {
+    codigoInterno: String(fd.get("codigoInterno") ?? ""),
+    nombre: String(fd.get("nombre") ?? ""),
+    proveedor: fd.has("proveedor") ? txt(fd, "proveedor") : undefined,
+    reemplazadoPorId: fd.has("reemplazadoPorId") ? Number(fd.get("reemplazadoPorId")) || null : undefined,
+    activo: fd.has("activoEnviado") ? fd.get("activo") === "1" : undefined,
+    motivo: txt(fd, "motivo"),
+  });
   if (r.error) return { error: r.error };
   revalidar();
   return { ok: "Material actualizado. Su historial no cambia." };
@@ -140,10 +147,18 @@ export async function conteoMpAction(_p: EstadoForm, fd: FormData): Promise<Esta
     if (contado == null) return { error: `No se entiende el stock físico "${v}". Escribí, por ejemplo, 1.500 o 25,5.` };
     lineas.push({ materiaPrimaId: id, contado, motivo: txt(fd, `m_${id}`) });
   }
-  const r = await registrarConteoMp(u, { fecha: String(fd.get("fecha") ?? ""), lineas, observaciones: txt(fd, "observaciones"), ajustar: fd.get("ajustar") === "1" });
+  const r = await registrarConteoMp(u, { fecha: String(fd.get("fecha") ?? ""), lineas, observaciones: txt(fd, "observaciones"), ajustar: true });
   if (r.error) return { error: r.error };
   revalidar();
   revalidatePath("/materia-prima/conteo");
   const dif = r.diferencias ?? 0;
-  return { ok: `Conteo guardado: ${lineas.length} ${lineas.length === 1 ? "material" : "materiales"}, ${dif === 0 ? "sin diferencias" : `${dif} con diferencia`}${fd.get("ajustar") === "1" && dif > 0 ? ". El stock del sistema quedó igual a lo contado" : ""}.` };
+  return { ok: `Conteo guardado: ${lineas.length} ${lineas.length === 1 ? "material" : "materiales"}, ${dif === 0 ? "sin diferencias" : `${dif} con diferencia`}${dif > 0 ? ". El stock general quedó igual a lo contado" : ""}.` };
+}
+
+export async function linkCertificadoAction(_p: EstadoForm, fd: FormData): Promise<EstadoForm> {
+  const u = await getUsuarioActual();
+  const r = await guardarLinkCertificado(u, Number(fd.get("certificadoId")), txt(fd, "archivoUrl"));
+  if (r.error) return { error: r.error };
+  revalidar();
+  return { ok: "Link del certificado guardado." };
 }

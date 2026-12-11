@@ -6,7 +6,7 @@
  * que se imputa a la compra: así cada kilo se cuenta una vez y la compra pasa
  * sola a «parcialmente entregada» o «entregada».
  */
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, arrayContains, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { compraEntrega, compraMp, materiaPrima, proveedor as proveedorT, usuario } from "@/lib/db/schema";
 import { puedeGestionarCompras, puedeIngresarMateriaPrima } from "@/lib/auth/permisos";
@@ -14,9 +14,10 @@ import { crearAviso } from "@/lib/data/avisos";
 import { registrarCambios, type Actor, type Resultado } from "@/lib/data/auditoria";
 import { hoyISO } from "@/lib/format";
 import { aGramos } from "@/lib/presentaciones";
+import { enviarMail, urlSistema, type ResultadoMail } from "@/lib/mail";
 
 export type EstadoCompra = (typeof compraMp.$inferSelect)["estado"];
-export const ESTADOS_COMPRA: EstadoCompra[] = ["PEDIDO", "COMPRADO", "PARCIAL", "DEMORA", "FALTANTE", "ENTREGADA", "CANCELADA"];
+export const ESTADOS_COMPRA: EstadoCompra[] = ["PEDIDO", "COMPRADO", "STANDBY", "PARCIAL", "DEMORA", "FALTANTE", "ENTREGADA", "CANCELADA"];
 export const ESTADO_COMPRA_LABEL: Record<EstadoCompra, string> = {
   SOLICITADA: "Pedida por Materia prima",
   PEDIDO: "Pedido / en proceso",
@@ -26,6 +27,8 @@ export const ESTADO_COMPRA_LABEL: Record<EstadoCompra, string> = {
   FALTANTE: "Faltante en proveedor",
   ENTREGADA: "Entregada",
   CANCELADA: "Cancelada",
+  // Reunión 10/12/2026: compra frenada (ej. esperando confirmación del proveedor).
+  STANDBY: "En standby",
 };
 /** Nombres que usa el cliente en el mail y en el Excel → estado único. */
 export const EQUIVALENCIAS_ESTADO: Record<string, EstadoCompra> = {
@@ -38,7 +41,7 @@ export const EQUIVALENCIAS_ESTADO: Record<string, EstadoCompra> = {
   "faltante en proveedor": "FALTANTE",
   "material faltante": "FALTANTE",
 };
-export const ABIERTAS: EstadoCompra[] = ["PEDIDO", "COMPRADO", "PARCIAL", "DEMORA", "FALTANTE"];
+export const ABIERTAS: EstadoCompra[] = ["PEDIDO", "COMPRADO", "STANDBY", "PARCIAL", "DEMORA", "FALTANTE"];
 
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
 export const MONEDAS = ["ARS", "USD"] as const;
@@ -81,6 +84,7 @@ export type FilaCompra = {
   fechaEntregaEstimada: string | null;
   numeroOc: string | null;
   estado: EstadoCompra;
+  urgente: boolean;
   observaciones: string | null;
   creadoPorNombre: string;
   /** Pasó la fecha estimada y sigue abierta. */
@@ -140,6 +144,7 @@ export async function listarCompras(filtro: { abiertas?: boolean; materiaPrimaId
       fechaEntregaEstimada: c.fechaEntregaEstimada,
       numeroOc: c.numeroOc,
       estado: c.estado,
+      urgente: c.urgente,
       observaciones: c.observaciones,
       creadoPorNombre: creador,
       atrasada,
@@ -210,26 +215,53 @@ export async function crearCompra(actor: Actor, input: NuevaCompraInput): Promis
  * quiera. Queda como compra «pedida por Materia prima» y le llega el aviso a
  * Compras, que la activa (pasa a «pedido») o la descarta.
  */
-export async function solicitarCompra(actor: Actor, input: { materiaPrimaId: number; cantidadKg: number; observaciones?: string | null }): Promise<Resultado & { id?: number }> {
+export async function solicitarCompra(
+  actor: Actor,
+  input: { materiaPrimaId: number; cantidadKg: number; observaciones?: string | null; urgente?: boolean },
+): Promise<Resultado & { id?: number; mail?: ResultadoMail }> {
   if (!puedeIngresarMateriaPrima(actor.rol)) return { error: "El pedido a Compras lo hace Materia prima." };
   if (!Number.isFinite(input.cantidadKg) || input.cantidadKg <= 0) return { error: "Indicá cuántos kg hacen falta." };
   const [mp] = await db.select({ id: materiaPrima.id, nombre: materiaPrima.nombre, tipo: materiaPrima.tipo }).from(materiaPrima).where(eq(materiaPrima.id, input.materiaPrimaId));
   if (!mp) return { error: "Materia prima no encontrada." };
   if (mp.tipo === "MOLIENDA" || mp.tipo === "SOBRANTE") return { error: `${mp.nombre} no se compra: sale de la planta.` };
-  return db.transaction(async (tx) => {
+  const urgente = Boolean(input.urgente);
+  const obs = input.observaciones?.trim() || null;
+  const r = await db.transaction(async (tx) => {
     const [c] = await tx
       .insert(compraMp)
-      .values({ materiaPrimaId: mp.id, cantidadKg: String(input.cantidadKg), fechaPedido: hoyISO(), estado: "SOLICITADA", observaciones: input.observaciones?.trim() || null, creadoPorId: actor.id })
+      .values({ materiaPrimaId: mp.id, cantidadKg: String(input.cantidadKg), fechaPedido: hoyISO(), estado: "SOLICITADA", urgente, observaciones: obs, creadoPorId: actor.id })
       .returning();
-    await registrarCambios(tx, actor.id, [{ entidad: "compra_mp", entidadId: c.id, campo: "alta", anterior: null, nuevo: `${mp.nombre} · ${input.cantidadKg} kg · ${ESTADO_COMPRA_LABEL.SOLICITADA}` }]);
+    await registrarCambios(tx, actor.id, [{ entidad: "compra_mp", entidadId: c.id, campo: "alta", anterior: null, nuevo: `${mp.nombre} · ${input.cantidadKg} kg · ${ESTADO_COMPRA_LABEL.SOLICITADA}${urgente ? " · URGENTE" : ""}` }]);
     await crearAviso(tx, {
       tipo: "PEDIDO_MATERIA_PRIMA",
       destinoRol: "COMPRAS",
-      mensaje: `Materia prima pide ${new Intl.NumberFormat("es-AR").format(input.cantidadKg)} kg de ${mp.nombre}${input.observaciones?.trim() ? ` (${input.observaciones.trim()})` : ""}. Activalo en Compras.`,
+      mensaje: `${urgente ? "URGENTE · " : ""}Materia prima pide ${new Intl.NumberFormat("es-AR").format(input.cantidadKg)} kg de ${mp.nombre}${obs ? ` (${obs})` : ""}. Activalo en Compras.`,
       creadoPorId: actor.id,
     });
     return { id: c.id };
   });
+  // Mail a Compras (reunión 10/12/2026), fuera de la transacción: si no sale,
+  // el pedido queda registrado igual y el aviso sigue en el sistema.
+  const [quien] = await db.select({ nombre: usuario.nombre }).from(usuario).where(eq(usuario.id, actor.id));
+  const destinatarios = await db
+    .select({ email: usuario.email, alt: usuario.emailAlternativo })
+    .from(usuario)
+    .where(and(eq(usuario.activo, true), or(eq(usuario.rol, "COMPRAS"), arrayContains(usuario.rolesAdicionales, ["COMPRAS"]))));
+  const mail = await enviarMail({
+    para: destinatarios.flatMap((d) => [d.email, d.alt]).filter((x): x is string => Boolean(x)),
+    asunto: `${urgente ? "URGENTE: " : ""}Pedido de materia prima · ${mp.nombre} · ${kgTxt(input.cantidadKg)}`,
+    texto: [
+      urgente ? "PEDIDO URGENTE" : null,
+      `${quien?.nombre ?? "Materia prima"} pidió ${kgTxt(input.cantidadKg)} de ${mp.nombre}.`,
+      obs ? `Aclaración: ${obs}` : null,
+      "",
+      `Para ejecutarlo, entrá a Compras: ${urlSistema("/compras")}`,
+      `Pedido #${r.id}.`,
+    ]
+      .filter((x) => x !== null)
+      .join("\n"),
+  });
+  return { ...r, mail };
 }
 
 /** Nombre de la materia prima, para los avisos. */
@@ -335,6 +367,7 @@ export async function actualizarCompra(
     numeroOc?: string | null;
     cantidadKg?: number;
     observaciones?: string | null;
+    urgente?: boolean;
     motivo?: string | null;
   },
 ): Promise<Resultado> {
@@ -370,6 +403,7 @@ export async function actualizarCompra(
       numeroOc: cambios.numeroOc === undefined ? c.numeroOc : cambios.numeroOc?.trim() || null,
       cantidadKg: cantidad,
       observaciones: cambios.observaciones === undefined ? c.observaciones : cambios.observaciones?.trim() || null,
+      urgente: cambios.urgente ?? c.urgente,
     };
     await tx.update(compraMp).set(valores).where(eq(compraMp.id, id));
     await registrarCambios(tx, actor.id, [
@@ -380,6 +414,7 @@ export async function actualizarCompra(
       { entidad: "compra_mp", entidadId: id, campo: "monto_total", anterior: c.montoTotal ? `${c.montoTotal} ${c.moneda}` : null, nuevo: valores.montoTotal ? `${valores.montoTotal} ${valores.moneda}` : null, motivo: cambios.motivo },
       { entidad: "compra_mp", entidadId: id, campo: "cantidad_kg", anterior: c.cantidadKg, nuevo: cantidad, motivo: cambios.motivo },
       { entidad: "compra_mp", entidadId: id, campo: "observaciones", anterior: c.observaciones, nuevo: valores.observaciones, motivo: cambios.motivo },
+      { entidad: "compra_mp", entidadId: id, campo: "urgente", anterior: c.urgente ? "sí" : "no", nuevo: valores.urgente ? "sí" : "no", motivo: cambios.motivo },
     ]);
     // Cambio de estado o de fecha de llegada: le avisa a Materia prima (reunión 20/11/2026).
     const cambioEstado = estado !== c.estado;

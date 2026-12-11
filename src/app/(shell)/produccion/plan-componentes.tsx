@@ -155,7 +155,12 @@ export function TarjetaTanda({ t, posicion, puedePlanificar }: { t: TandaVista; 
       {t.pedidos.some((p) => p.pallet) && (
         <p className="aviso aviso-info mt-3 py-1.5 text-xs">
           <b>{fmtNumero(t.pedidos.filter((p) => p.pallet).reduce((x, p) => x + p.cantidad, 0), 0)} piezas van en pallet</b> (
-          {[...new Set(t.pedidos.filter((p) => p.pallet).map((p) => p.clienteNombre))].join(", ")}): sin cajas ni etiqueta. El resto, en cajas.
+          {[...new Set(t.pedidos.filter((p) => p.pallet).map((p) => p.clienteNombre))].join(", ")}): sin cajas ni etiqueta.
+          {/* Reunión 10/12/2026: «el resto, en cajas» sólo si hay resto. */}
+          {(() => {
+            const resto = t.objetivo - t.pedidos.filter((p) => p.pallet).reduce((x, p) => x + p.cantidad, 0);
+            return resto > 0 ? ` El resto (${fmtNumero(resto, 0)}), en cajas.` : "";
+          })()}
         </p>
       )}
       {t.avisos.length > 0 && (

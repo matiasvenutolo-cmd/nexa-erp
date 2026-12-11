@@ -208,13 +208,27 @@ describe("Circuito completo: retiro → tolva → producción → devolución �
     expect((await registrarSobrante(s.usuarios.RETIROS_MP, { retiroMaquinaId: retiroId, materiaPrimaDestinoId: s.materiaPrima.copo2240.id, cantidadKg: 1 })).error).toMatch(/código de sobrante/);
     expect((await registrarSobrante(s.usuarios.RETIROS_MP, { retiroMaquinaId: retiroId, materiaPrimaDestinoId: sobranteId, cantidadKg: 500 })).error).toMatch(/se cargaron/);
     expect((await registrarSobrante(s.usuarios.RETIROS_MP, { retiroMaquinaId: retiroId, materiaPrimaDestinoId: sobranteId, cantidadKg: 3.2 })).error).toBeUndefined();
-    expect(await stockMp(sobranteId)).toBe(3.2);
-    // Entra al depósito como transformación (no como materia prima virgen).
+    // Reunión 10/12/2026: queda a pie de máquina como transformación (no como materia prima virgen)…
+    const { ubicacionesMp } = await import("@/lib/data/depositos");
+    const ub = await ubicacionesMp();
+    expect(await stockMp(sobranteId)).toBe(0);
+    expect(await stockMp(sobranteId, ub.pie)).toBe(3.2);
     const [mov] = await db()
       .select()
       .from(schema.movimiento)
-      .where(and(eq(schema.movimiento.materiaPrimaId, sobranteId), eq(schema.movimiento.tipo, "TRANSFORMACION"), eq(schema.movimiento.depositoId, s.deposito.id)));
+      .where(and(eq(schema.movimiento.materiaPrimaId, sobranteId), eq(schema.movimiento.tipo, "TRANSFORMACION"), eq(schema.movimiento.depositoId, ub.pie)));
     expect(mov.motivo).toMatch(/composición: 31-COPOLIMERO 2240 P \+ 24-Master negro 951/);
+    // …y Materia prima lo pesa y lo pasa al stock general; la diferencia de balanza pide motivo.
+    const { sobrantesAPie, pasarSobranteAlStock } = await import("@/lib/data/maquina");
+    const [pend] = await sobrantesAPie();
+    expect(pend).toMatchObject({ kg: 3.2, materiaPrimaId: sobranteId });
+    expect((await pasarSobranteAlStock(s.usuarios.OPERARIO, { movimientoMaquinaId: pend.id, kgPesado: 3.2 })).error).toMatch(/Materia prima/);
+    expect((await pasarSobranteAlStock(s.usuarios.RETIROS_MP, { movimientoMaquinaId: pend.id, kgPesado: 3.05 })).error).toMatch(/motivo/);
+    expect((await pasarSobranteAlStock(s.usuarios.RETIROS_MP, { movimientoMaquinaId: pend.id, kgPesado: 3.05, motivo: "pesado en la balanza grande" })).diferencia).toBeCloseTo(-0.15, 3);
+    expect(await stockMp(sobranteId, ub.pie)).toBe(0);
+    expect(await stockMp(sobranteId)).toBe(3.05);
+    expect(await sobrantesAPie()).toHaveLength(0);
+    expect((await pasarSobranteAlStock(s.usuarios.RETIROS_MP, { movimientoMaquinaId: pend.id, kgPesado: 3.05 })).error).toMatch(/ya se pasó/);
   });
 
   it("conciliación: no cierra con material pendiente sin justificar; la diferencia justificada queda registrada", async () => {

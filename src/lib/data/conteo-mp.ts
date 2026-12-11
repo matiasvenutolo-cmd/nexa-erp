@@ -52,11 +52,14 @@ export type LineaConteoInput = { materiaPrimaId: number; contado: number; motivo
 /**
  * Guarda el conteo de un día. Los materiales sin contar no se guardan. Con
  * diferencia, la justificación es obligatoria. `ajustar`: el stock del sistema
- * pasa a ser lo contado (un ajuste de inventario por material).
+ * pasa a ser lo contado (un ajuste de inventario por material). Desde la
+ * reunión del 10/12/2026 la pantalla siempre ajusta (sin tilde).
  */
 export async function registrarConteoMp(actor: Actor, input: { fecha: string; lineas: LineaConteoInput[]; observaciones?: string | null; ajustar?: boolean }): Promise<Resultado & { id?: number; diferencias?: number }> {
   if (!puedeContarMp(actor.rol)) return { error: "El conteo físico lo carga Materia prima." };
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.fecha)) return { error: "Indicá la fecha del recuento." };
+  // Reunión 10/12/2026: el conteo ajusta el stock siempre (no hay tilde); sólo se puede pedir explícitamente que no.
+  const ajustar = input.ajustar !== false;
   const lineas = input.lineas.filter((l) => Number.isFinite(l.contado));
   if (lineas.length === 0) return { error: "Cargá el stock físico de al menos un material." };
   if (lineas.some((l) => l.contado < 0)) return { error: "El stock físico no puede ser negativo." };
@@ -81,7 +84,7 @@ export async function registrarConteoMp(actor: Actor, input: { fecha: string; li
     await tx.insert(inventarioLinea).values(
       conDif.map((l) => ({ inventarioId: inv.id, materiaPrimaId: l.materiaPrimaId, cantidadSistema: String(l.teorico), cantidadContada: String(l.contado), motivo: l.motivo?.trim() || null })),
     );
-    if (input.ajustar) {
+    if (ajustar) {
       // Ajuste contra el saldo de hoy (el stock teórico a la fecha puede ser de un día anterior).
       for (const l of conDif) {
         if (l.dif === 0) continue;
@@ -93,7 +96,7 @@ export async function registrarConteoMp(actor: Actor, input: { fecha: string; li
       }
     }
     await registrarCambios(tx, actor.id, [
-      { entidad: "inventario_fisico", entidadId: inv.id, campo: "conteo de materia prima", anterior: null, nuevo: `${input.fecha} · ${lineas.length} materiales · ${conDif.filter((l) => l.dif !== 0).length} con diferencia${input.ajustar ? " · stock ajustado" : ""}` },
+      { entidad: "inventario_fisico", entidadId: inv.id, campo: "conteo de materia prima", anterior: null, nuevo: `${input.fecha} · ${lineas.length} materiales · ${conDif.filter((l) => l.dif !== 0).length} con diferencia${ajustar ? " · stock ajustado" : ""}` },
     ]);
     return { id: inv.id, diferencias: conDif.filter((l) => l.dif !== 0).length };
   });

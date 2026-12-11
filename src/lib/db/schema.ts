@@ -373,6 +373,12 @@ export const materiaPrima = pgTable("materia_prima", {
   avisoCompraKg: numeric("aviso_compra_kg", { precision: 12, scale: 3 }),
   activo: boolean("activo").notNull().default(true),
   observaciones: text("observaciones"),
+  /** Reunión 10/12/2026: material reemplazado por otro (ej. el Plastomer) que
+   *  sigue activo mientras le quede stock. Sólo informativo. */
+  reemplazadoPorId: integer("reemplazado_por_id"),
+  /** Sobrantes creados por el sistema: materiales que lo componen
+   *  («5+16», ids ordenados), para reusar el código en la próxima producción. */
+  composicion: text("composicion"),
 });
 
 /**
@@ -720,6 +726,9 @@ export const retiroMp = pgTable("retiro_mp", {
   retiroMaquinaId: integer("retiro_maquina_id").references(() => retiroMaquina.id),
   /** Código de barras leído al retirar (27 dígitos), validado contra el lote. */
   codigoLeido: text("codigo_leido"),
+  /** Reunión 10/12/2026: retiro por bolsa exacta (bolsa de 25 kg, bolsita de
+   *  375 g ya fraccionada). Null = en kilos (remanentes). */
+  presentacionId: integer("presentacion_id"),
   /** Anulación auditada (corrección de Supervisión): el stock se revierte con
    *  un movimiento propio; la fila no se borra. */
   anulado: boolean("anulado").notNull().default(false),
@@ -925,6 +934,11 @@ export const movimientoMaquina = pgTable(
     /** Carga distinta de la receta: lo planificado y el motivo de la diferencia. */
     planificadoKg: numeric("planificado_kg", { precision: 14, scale: 3 }),
     motivoExcepcion: text("motivo_excepcion"),
+    /** SOBRANTE (reunión 10/12/2026): queda a pie de máquina con su código
+     *  hasta que Materia prima lo pesa y lo pasa al stock general. */
+    pasadoEn: timestamp("pasado_en", { withTimezone: true }),
+    pasadoPorId: integer("pasado_por_id").references(() => usuario.id),
+    kgPesado: numeric("kg_pesado", { precision: 14, scale: 3 }),
     usuarioId: integer("usuario_id")
       .notNull()
       .references(() => usuario.id),
@@ -1551,7 +1565,7 @@ export const asignacionOperario = pgTable(
  *  «faltante en proveedor» / «material faltante» → FALTANTE. ENTREGADA y
  *  CANCELADA cierran la compra. */
 /** SOLICITADA: Materia prima la pidió y Compras todavía no la activó. */
-export const estadoCompraEnum = pgEnum("estado_compra", ["SOLICITADA", "PEDIDO", "COMPRADO", "PARCIAL", "DEMORA", "FALTANTE", "ENTREGADA", "CANCELADA"]);
+export const estadoCompraEnum = pgEnum("estado_compra", ["SOLICITADA", "PEDIDO", "COMPRADO", "PARCIAL", "DEMORA", "FALTANTE", "ENTREGADA", "CANCELADA", "STANDBY"]);
 
 /**
  * Proveedores de materia prima y master (pedido de Compras, nov. 2026): ficha
@@ -1592,6 +1606,8 @@ export const compraMp = pgTable(
     fechaEntregaEstimada: date("fecha_entrega_estimada"),
     numeroOc: text("numero_oc"),
     estado: estadoCompraEnum("estado").notNull().default("PEDIDO"),
+    /** Reunión 10/12/2026: el pedido urgente va primero y resaltado. */
+    urgente: boolean("urgente").notNull().default(false),
     observaciones: text("observaciones"),
     creadoPorId: integer("creado_por_id")
       .notNull()

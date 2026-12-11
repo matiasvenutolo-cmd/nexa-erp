@@ -109,7 +109,7 @@ export async function cargarRecetaAction(_p: EstadoAccion, fd: FormData): Promis
   if (r.error) return { error: r.error };
   revalidar();
   if (r.repetido) return { ok: "Esa carga ya estaba registrada (no se duplicó)." };
-  return { ok: `Carga registrada: ${fmtPeso(r.kg ?? 0)} pasaron del pie de máquina a la tolva.` };
+  return { ok: `Carga registrada${r.cargas && r.cargas > 1 ? ` (receta × ${r.cargas})` : ""}: ${fmtPeso(r.kg ?? 0)} pasaron del pie de máquina a la tolva.` };
 }
 
 /** Reimpresión de una etiqueta: queda en el historial con el motivo y no
@@ -220,7 +220,9 @@ export async function cerrarProduccionTallerAction(_p: EstadoAccion, fd: FormDat
     rebarbaKg: num(fd, "rebarbaKg"),
     scrapKg: num(fd, "scrapKg"),
     cerrarPartida: fd.get("cerrarPartida") === "on",
-    sobrante: num(fd, "sobranteKg") && Number(fd.get("sobranteMpId")) ? { kg: num(fd, "sobranteKg")!, materiaPrimaDestinoId: Number(fd.get("sobranteMpId")) } : null,
+    // Reunión 10/12/2026: con kg y sin código elegido, se usa el de esa mezcla
+    // (antes los kg sin código se perdían sin aviso).
+    sobrante: (num(fd, "sobranteKg") ?? 0) > 0 ? { kg: num(fd, "sobranteKg")!, materiaPrimaDestinoId: Number(fd.get("sobranteMpId")) || null } : null,
   });
   if (r.error) return { error: r.error };
   revalidar();
@@ -229,5 +231,7 @@ export async function cerrarProduccionTallerAction(_p: EstadoAccion, fd: FormDat
   // Las etiquetas aparecen al terminar la producción (reunión 20/11/2026): si
   // hay cajas, se pasa directo a imprimirlas. Los accesorios no llevan caja.
   if (r.cajas) redirect(`/taller/etiquetas?ciclo=${Number(fd.get("cicloId"))}&fin=1`);
-  return { ok: `Producción cerrada: ${r.piezasAStock} piezas entraron a stock${r.enPallet ? ` (${r.enPallet} en pallet, sin caja ni etiqueta)` : ""}.` };
+  return {
+    ok: `Producción cerrada: ${r.piezasAStock} piezas entraron a stock${r.enPallet ? ` (${r.enPallet} en pallet, sin caja ni etiqueta)` : ""}.${r.sobrante ? ` El sobrante (${r.sobrante}) quedó a pie de máquina para que Materia prima lo pese.` : ""}`,
+  };
 }

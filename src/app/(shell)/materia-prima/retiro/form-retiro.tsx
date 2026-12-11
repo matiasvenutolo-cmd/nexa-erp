@@ -20,15 +20,19 @@ export type CicloRetiro = {
   /** Piezas de la tanda: se precargan (reunión 20/11/2026). */
   piezasObjetivo: number | null;
   /** Lo que falta llevar para toda la tanda, en bolsas enteras (lista «Para llevar»). */
-  sugerido: { materiaPrimaId: number; kg: number }[] | null;
+  sugerido: { materiaPrimaId: number; kg: number; presentacionId?: number | null; bolsas?: number | null }[] | null;
 };
+/** Presentaciones (bolsa de 25 kg, bolsitas de master) y las bolsitas armadas por «mp:presentación». */
+export type Pres = { id: number; nombre: string; kg: number; materiaPrimaId: number | null; tipoMp: string | null };
 type Mp = { id: number; nombre: string; tipo: string };
 type Lote = { id: number; codigoBarra: string; numeroLote: string; materiaPrimaId: number; disponible: number };
 type Persona = { id: number; nombre: string };
-type Linea = { key: number; materiaPrimaId: string; loteMpId: string; cantidadKg: string; codigoLeido: string | null };
+/** Reunión 10/12/2026: cada renglón va en bolsas exactas (`presentacionId` +
+ *  `bolsas`) o en kilos para los remanentes (`presentacionId` vacío). */
+type Linea = { key: number; materiaPrimaId: string; loteMpId: string; presentacionId: string; bolsas: string; cantidadKg: string; codigoLeido: string | null };
 
 let k = 1;
-const nueva = (over: Partial<Linea> = {}): Linea => ({ key: k++, materiaPrimaId: "", loteMpId: "", cantidadKg: "", codigoLeido: null, ...over });
+const nueva = (over: Partial<Linea> = {}): Linea => ({ key: k++, materiaPrimaId: "", loteMpId: "", presentacionId: "", bolsas: "", cantidadKg: "", codigoLeido: null, ...over });
 const token = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 
 export function FormRetiroMaquina({
@@ -39,8 +43,12 @@ export function FormRetiroMaquina({
   entregan,
   inicial,
   usuarioId,
+  presentaciones,
+  armadas,
 }: {
   ciclos: CicloRetiro[];
+  presentaciones: Pres[];
+  armadas: Record<string, number>;
   materias: Mp[];
   lotes: Lote[];
   responsables: Persona[];
@@ -49,13 +57,35 @@ export function FormRetiroMaquina({
   usuarioId: number;
 }) {
   const [state, action, pendiente] = useActionState<EstadoMaquina, FormData>(registrarRetiroAction, {});
+  const tipoDe = (id: string) => materias.find((m) => String(m.id) === id)?.tipo;
   const [tok] = useState(token);
   const clave = (c: CicloRetiro) => `${c.tipo}-${c.id}`;
   const [destino, setDestino] = useState(inicial && ciclos.some((c) => clave(c) === inicial) ? inicial : "");
   const ciclo = ciclos.find((c) => clave(c) === destino) ?? null;
   // Al elegir la tanda se precargan sus piezas y lo que falta llevar, en bolsas
   // enteras para toda la tanda (reunión 20/11/2026: antes salía una sola carga).
-  const precarga = (c: CicloRetiro | null): Linea[] => (c?.sugerido?.length ? c.sugerido.map((x) => nueva({ materiaPrimaId: String(x.materiaPrimaId), cantidadKg: String(x.kg) })) : [nueva()]);
+  const presDe = (mpId: string) => {
+    const tipo = materias.find((m) => String(m.id) === mpId)?.tipo;
+    return presentaciones.filter((p) => String(p.materiaPrimaId) === mpId || (p.materiaPrimaId == null && p.tipoMp === tipo)).sort((a, b) => b.kg - a.kg);
+  };
+  // Bolsa por defecto: la de la receta; si no, la más grande (bolsa de 25 kg) o,
+  // en master, la que tenga más bolsitas armadas.
+  const bolsaPorDefecto = (mpId: string): string => {
+    const ps = presDe(mpId);
+    if (tipoDe(mpId) === "MASTER") {
+      const conArmadas = ps.filter((p) => (armadas[`${mpId}:${p.id}`] ?? 0) > 0).sort((a, b) => (armadas[`${mpId}:${b.id}`] ?? 0) - (armadas[`${mpId}:${a.id}`] ?? 0));
+      return conArmadas[0] ? String(conArmadas[0].id) : "";
+    }
+    return ps[0] ? String(ps[0].id) : "";
+  };
+  const precarga = (c: CicloRetiro | null): Linea[] =>
+    c?.sugerido?.length
+      ? c.sugerido.map((x) =>
+          x.presentacionId && x.bolsas
+            ? nueva({ materiaPrimaId: String(x.materiaPrimaId), presentacionId: String(x.presentacionId), bolsas: String(x.bolsas) })
+            : nueva({ materiaPrimaId: String(x.materiaPrimaId), cantidadKg: String(x.kg) }),
+        )
+      : [nueva()];
   const [piezas, setPiezas] = useState(ciclo?.piezasObjetivo ? String(ciclo.piezasObjetivo) : "");
   const [lineas, setLineas] = useState<Linea[]>(() => precarga(ciclo));
   const elegir = (valor: string) => {
@@ -63,17 +93,22 @@ export function FormRetiroMaquina({
     const c = ciclos.find((x) => clave(x) === valor) ?? null;
     setPiezas(c?.piezasObjetivo ? String(c.piezasObjetivo) : "");
     // Sólo se reemplaza lo cargado si todavía no se escribió nada a mano.
-    if (lineas.every((l) => !l.materiaPrimaId || !Number(l.cantidadKg))) setLineas(precarga(c));
+    if (lineas.every((l) => !l.materiaPrimaId || !kgDeLinea(l))) setLineas(precarga(c));
   };
 
   const upd = (key: number, patch: Partial<Linea>) => setLineas((xs) => xs.map((x) => (x.key === key ? { ...x, ...patch } : x)));
-  const tipoDe = (id: string) => materias.find((m) => String(m.id) === id)?.tipo;
+  /** Kg de un renglón: por bolsas exactas o en kilos. */
+  const kgDeLinea = (l: Linea) => {
+    if (!l.presentacionId) return Number(l.cantidadKg) || 0;
+    const p = presentaciones.find((x) => String(x.id) === l.presentacionId);
+    return p ? (Math.round(p.kg * 1000) * (Number(l.bolsas) || 0)) / 1000 : 0;
+  };
 
   // Necesidad y rendimiento estimados con los datos configurados (nada inventado).
   const calculo = useMemo(() => {
     const kg = ciclo?.kgPorPieza ?? null;
-    const virgen = lineas.filter((l) => l.materiaPrimaId && tipoDe(l.materiaPrimaId) !== "MASTER").reduce((t, l) => t + (Number(l.cantidadKg) || 0), 0);
-    const master = lineas.filter((l) => l.materiaPrimaId && tipoDe(l.materiaPrimaId) === "MASTER").reduce((t, l) => t + (Number(l.cantidadKg) || 0), 0);
+    const virgen = lineas.filter((l) => l.materiaPrimaId && tipoDe(l.materiaPrimaId) !== "MASTER").reduce((t, l) => t + kgDeLinea(l), 0);
+    const master = lineas.filter((l) => l.materiaPrimaId && tipoDe(l.materiaPrimaId) === "MASTER").reduce((t, l) => t + kgDeLinea(l), 0);
     const pzs = Number(piezas) || 0;
     const cargas = kg && pzs && ciclo?.kgVirgenPorCarga ? Math.ceil((pzs * kg) / ciclo.kgVirgenPorCarga - 1e-9) : null;
     return {
@@ -95,15 +130,15 @@ export function FormRetiroMaquina({
     const l = r.lectura;
     if (l.tipo === "material") {
       const ya = lineas.find((x) => x.materiaPrimaId === String(l.materiaPrima.id) && !x.loteMpId);
-      if (!ya) setLineas((xs) => [...xs.filter((x) => x.materiaPrimaId), nueva({ materiaPrimaId: String(l.materiaPrima.id) })]);
-      return { ok: true, mensaje: `${l.materiaPrima.nombre}${ya ? " (ya estaba en el retiro)" : ""}: completá los kg.` };
+      if (!ya) setLineas((xs) => [...xs.filter((x) => x.materiaPrimaId), nueva({ materiaPrimaId: String(l.materiaPrima.id), presentacionId: bolsaPorDefecto(String(l.materiaPrima.id)) })]);
+      return { ok: true, mensaje: `${l.materiaPrima.nombre}${ya ? " (ya estaba en el retiro)" : ""}: completá las bolsas.` };
     }
     const d = l.dato;
     if (d.lote && lineas.some((x) => x.loteMpId === String(d.lote!.id))) {
       return { ok: false, mensaje: `El lote ${d.lote.numeroLote} ya está en el retiro (doble lectura).` };
     }
     if (!d.lote) return { ok: false, mensaje: d.advertencias.join(" ") || "El código no corresponde a un lote ingresado." };
-    setLineas((xs) => [...xs.filter((x) => x.materiaPrimaId), nueva({ materiaPrimaId: String(d.lote!.materiaPrimaId), loteMpId: String(d.lote!.id), codigoLeido: d.codigo })]);
+    setLineas((xs) => [...xs.filter((x) => x.materiaPrimaId), nueva({ materiaPrimaId: String(d.lote!.materiaPrimaId), loteMpId: String(d.lote!.id), codigoLeido: d.codigo, presentacionId: bolsaPorDefecto(String(d.lote!.materiaPrimaId)) })]);
     return {
       ok: true,
       mensaje: [
@@ -118,8 +153,15 @@ export function FormRetiroMaquina({
 
   const lineasJson = JSON.stringify(
     lineas
-      .filter((l) => l.materiaPrimaId && Number(l.cantidadKg) > 0)
-      .map((l) => ({ materiaPrimaId: Number(l.materiaPrimaId), loteMpId: l.loteMpId ? Number(l.loteMpId) : null, cantidadKg: Number(l.cantidadKg), codigoLeido: l.codigoLeido })),
+      .filter((l) => l.materiaPrimaId && kgDeLinea(l) > 0)
+      .map((l) => ({
+        materiaPrimaId: Number(l.materiaPrimaId),
+        loteMpId: l.loteMpId ? Number(l.loteMpId) : null,
+        cantidadKg: kgDeLinea(l),
+        presentacionId: l.presentacionId ? Number(l.presentacionId) : null,
+        bolsas: l.presentacionId ? Number(l.bolsas) : null,
+        codigoLeido: l.codigoLeido,
+      })),
   );
 
   return (
@@ -204,7 +246,8 @@ export function FormRetiroMaquina({
             <tr className="text-left text-xs uppercase tracking-wide text-foreground-muted">
               <th className="py-1.5">Material</th>
               <th className="py-1.5">Lote de MP</th>
-              <th className="py-1.5">Kg</th>
+              <th className="py-1.5">Bolsas</th>
+              <th className="py-1.5">Cantidad</th>
               <th />
             </tr>
           </thead>
@@ -217,7 +260,7 @@ export function FormRetiroMaquina({
                     <select
                       aria-label="Materia prima"
                       value={l.materiaPrimaId}
-                      onChange={(e) => upd(l.key, { materiaPrimaId: e.target.value, loteMpId: "", codigoLeido: null })}
+                      onChange={(e) => upd(l.key, { materiaPrimaId: e.target.value, loteMpId: "", codigoLeido: null, presentacionId: bolsaPorDefecto(e.target.value), bolsas: "", cantidadKg: "" })}
                       className="input"
                     >
                       <option value="">Elegí…</option>
@@ -241,7 +284,29 @@ export function FormRetiroMaquina({
                     </select>
                   </td>
                   <td className="py-1 pr-2">
-                    <input aria-label="Kg" type="number" step="any" min="0" value={l.cantidadKg} onChange={(e) => upd(l.key, { cantidadKg: e.target.value })} className="input w-28" />
+                    <select aria-label="Bolsas" value={l.presentacionId} onChange={(e) => upd(l.key, { presentacionId: e.target.value })} className="input" disabled={!l.materiaPrimaId}>
+                      {presDe(l.materiaPrimaId).map((p) => {
+                        const master = tipoDe(l.materiaPrimaId) === "MASTER";
+                        const hay = armadas[`${l.materiaPrimaId}:${p.id}`] ?? 0;
+                        return (
+                          <option key={p.id} value={p.id} disabled={master && hay <= 0}>
+                            {p.nombre}
+                            {master ? ` (${hay} armada${hay === 1 ? "" : "s"})` : ""}
+                          </option>
+                        );
+                      })}
+                      <option value="">En kilos (suelto / remanente)</option>
+                    </select>
+                  </td>
+                  <td className="py-1 pr-2">
+                    {l.presentacionId ? (
+                      <div className="flex items-center gap-2">
+                        <input aria-label="Cantidad de bolsas" type="number" step="1" min="0" value={l.bolsas} onChange={(e) => upd(l.key, { bolsas: e.target.value })} className="input w-20" />
+                        <span className="whitespace-nowrap text-xs text-foreground-muted">= {fmtNumero(kgDeLinea(l), 3)} kg</span>
+                      </div>
+                    ) : (
+                      <input aria-label="Kg" type="number" step="any" min="0" placeholder="kg" value={l.cantidadKg} onChange={(e) => upd(l.key, { cantidadKg: e.target.value })} className="input w-28" />
+                    )}
                   </td>
                   <td className="py-1">
                     <button type="button" onClick={() => setLineas((xs) => (xs.length > 1 ? xs.filter((x) => x.key !== l.key) : [nueva()]))} className="text-xs text-foreground-muted hover:text-foreground">
@@ -257,7 +322,7 @@ export function FormRetiroMaquina({
           + Agregar material
         </button>
         <p className="text-xs text-foreground-muted">
-          Material virgen: {fmtNumero(calculo.virgen, 3)} kg · master: {fmtNumero(calculo.master, 3)} kg. Se registra con la fecha y hora actuales.
+          Material virgen: {fmtNumero(calculo.virgen, 3)} kg · master: {fmtNumero(calculo.master, 3)} kg. Las bolsitas de master salen de las armadas en «Fraccionamiento de master»; lo suelto va en kilos. Se registra con la fecha y hora actuales.
         </p>
       </section>
 

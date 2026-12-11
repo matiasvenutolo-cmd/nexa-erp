@@ -32,6 +32,7 @@ import {
   quitarPedidosDeTanda,
 } from "@/lib/data/planificacion";
 import { guardarReceta, listarPresentaciones, recetasDe } from "@/lib/data/recetas";
+import { fraccionarMaster } from "@/lib/data/stock-mp";
 import { cargarReceta, cerrarProduccionTaller, cerrarTurno, registrarNovedad, tomarTurno, vistaTaller } from "@/lib/data/taller";
 import { cerrarRetiro, devolverADeposito, obtenerRetirosMaquina, registrarRetiroMaquina, registrarSobrante } from "@/lib/data/maquina";
 import { anularMovimientoMaquina } from "@/lib/data/correcciones";
@@ -286,11 +287,18 @@ describe("Operario: turno, receta, relevo y stock por ubicación", () => {
     cicloId = vista.produccion!.cicloId;
     const totalAntes = await totalMp(s.materiaPrima.copo2240.id);
     const depAntes = await saldoMp(s.materiaPrima.copo2240.id, ubic.deposito);
+    // Reunión 10/12/2026: por bolsa exacta; las bolsitas de master, sólo las ya armadas.
+    const sinArmar = await registrarRetiroMaquina(s.usuarios.RETIROS_MP, {
+      cicloId,
+      lineas: [{ materiaPrimaId: masterId, loteMpId: null, cantidadKg: 0, presentacionId: bolsita600, bolsas: 8 }],
+    });
+    expect(sinArmar.error).toMatch(/no hay bolsitas de 600 g armadas/);
+    expect((await fraccionarMaster(s.usuarios.GERENCIA, { materiaPrimaId: masterId, presentacionId: bolsita600, cantidad: 8 })).error).toBeUndefined();
     const r = await registrarRetiroMaquina(s.usuarios.RETIROS_MP, {
       cicloId,
       lineas: [
-        { materiaPrimaId: s.materiaPrima.copo2240.id, loteMpId: null, cantidadKg: 300 },
-        { materiaPrimaId: masterId, loteMpId: null, cantidadKg: 4.8 },
+        { materiaPrimaId: s.materiaPrima.copo2240.id, loteMpId: null, cantidadKg: 0, presentacionId: bolsa25, bolsas: 12 },
+        { materiaPrimaId: masterId, loteMpId: null, cantidadKg: 0, presentacionId: bolsita600, bolsas: 8 },
       ],
     });
     expect(r.error).toBeUndefined();
@@ -363,7 +371,9 @@ describe("Operario: turno, receta, relevo y stock por ubicación", () => {
     expect(await saldoMp(s.materiaPrima.copo2240.id, ubic.pie)).toBe(0);
     const procesoAntes = await saldoMp(s.materiaPrima.copo2240.id, ubic.proceso);
     expect((await registrarSobrante(s.usuarios.RETIROS_MP, { retiroMaquinaId: retiroId, materiaPrimaDestinoId: sobranteId, cantidadKg: 10.1 })).error).toBeUndefined();
-    expect(await saldoMp(sobranteId, ubic.deposito)).toBe(10.1);
+    // Reunión 10/12/2026: queda a pie de máquina con su código hasta que Materia prima lo pesa.
+    expect(await saldoMp(sobranteId, ubic.pie)).toBe(10.1);
+    expect(await saldoMp(sobranteId, ubic.deposito)).toBe(0);
     // Sale de la tolva en la proporción de lo cargado (250 kg copolímero / 3,15 kg master).
     expect(await saldoMp(s.materiaPrima.copo2240.id, ubic.proceso)).toBeCloseTo(procesoAntes - 9.975, 3);
   });

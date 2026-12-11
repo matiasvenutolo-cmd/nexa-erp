@@ -58,7 +58,7 @@ describe("conteo físico semanal de materia prima", () => {
   });
 
   it("sin ajustar, queda el comparativo y el stock no se toca", async () => {
-    const r = await registrarConteoMp(s.usuarios.MATERIA_PRIMA, { fecha: hoy, lineas: [{ materiaPrimaId: mp, contado: 98, motivo: "Bolsa rota" }] });
+    const r = await registrarConteoMp(s.usuarios.MATERIA_PRIMA, { fecha: hoy, lineas: [{ materiaPrimaId: mp, contado: 98, motivo: "Bolsa rota" }], ajustar: false }); // reunión 10/12/2026: por defecto ajusta
     expect(r).toMatchObject({ diferencias: 1 });
     expect(await saldo(mp, s.deposito.id)).toBe(100);
     const [c] = await conteosMp();
