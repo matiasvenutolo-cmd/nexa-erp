@@ -130,3 +130,12 @@ arma con esas presentaciones.
    del cotizador? — Ignacio.
 8. **Datos de prueba:** se borran antes de arrancar la prueba, cuando manden el
    stock inicial de materia prima. Confirmar fecha. — Ignacio.
+9. **Pallet desde 200 baldosas:** ¿Eduardo confirmó el mínimo? Se cambia en
+   la configuración («pallet_minimo_baldosas»). — Eduardo.
+10. **Código del sobrante:** el pedido decía que el operario elige el material
+    y, si no existe, lo crea. Se hizo automático: el sistema arma el código con
+    lo que se cargó en la tolva y el operario puede elegir otro de la lista.
+    ¿Les sirve así? — Eduardo / Daniela.
+11. **Indicadores · qué más incluir:** hoy muestra producción, consumo y costo
+    de materia prima, turnos y pedidos. ¿Qué más quieren ver? — Ignacio /
+    Gerencia.
