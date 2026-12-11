@@ -245,3 +245,27 @@ describe("Sobrante cuando la producción cargó de dos retiros", () => {
     expect(await saldo(masterId, ub.proceso)).toBe(0);
   });
 });
+
+describe("Indicadores", () => {
+  it("producción, consumo real y costo con el último precio de Compras", async () => {
+    const { indicadoresProduccion, indicadoresTurnos, indicadoresVentas, periodosRapidos } = await import("@/lib/data/indicadores");
+    const periodo = { desde: hoy, hasta: hoy };
+    let p = await indicadoresProduccion(periodo);
+    expect(p.total.producciones).toBe(2);
+    expect(p.total.piezas).toBe(150);
+    expect(p.total.m2).toBeCloseTo(24, 3);
+    const copo = p.consumo.find((c) => c.materiaPrimaId === s.materiaPrima.copo2240.id)!;
+    expect(copo.kg).toBeGreaterThan(0);
+    expect(copo.costo).toBeNull();
+    expect(p.sinPrecio.length).toBeGreaterThan(0);
+    // Con precio en Compras, el costo sale del último precio por kg.
+    const [c] = await listarCompras({ estados: ["STANDBY"] });
+    expect((await actualizarCompra(s.usuarios.COMPRAS, c.id, { precioKg: 1500 })).error).toBeUndefined();
+    p = await indicadoresProduccion(periodo);
+    expect(p.consumo.find((x) => x.materiaPrimaId === s.materiaPrima.copo2240.id)!.costo).toBeCloseTo(copo.kg * 1500, 2);
+    expect((await indicadoresTurnos(periodo)).turnos).toBeGreaterThan(0);
+    expect((await indicadoresVentas(periodo)).pedidos).toBe(0);
+    expect((await indicadoresProduccion({ desde: sumarDias(hoy, 1), hasta: sumarDias(hoy, 2) })).total.producciones).toBe(0);
+    expect(periodosRapidos("2026-01-15")[1]).toMatchObject({ desde: "2025-12-01", hasta: "2025-12-31" });
+  });
+});

@@ -16,6 +16,7 @@ import {
   puedeOperarTaller,
   puedeVerCompras,
   puedeVerMateriaPrima,
+  puedeVerIndicadores,
   puedeVerMatrices,
   puedeVerMolino,
   puedeVerProduccion,
@@ -78,6 +79,7 @@ export const NAV_POR_ROL: Record<Rol, ItemNav[]> = Object.fromEntries(
     const items: (ItemNav | false)[] = [
       r === "OPERARIO" && { href: "/taller", label: "Mi turno" },
       !planta && { href: "/tablero", label: "Inicio" },
+      puedeVerIndicadores(r) && { href: "/indicadores", label: "Indicadores" },
       ROLES_CON_AVISOS.includes(r) && { href: "/avisos", label: "Avisos" },
       !planta && { href: "/pedidos", label: "Pedidos", seccion: "Ventas" },
       gestion && { href: "/catalogo", label: "Stock de productos", seccion: "Ventas" },

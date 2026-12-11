@@ -383,3 +383,11 @@ export function puedeAsignarTurnos(rol: Rol): boolean {
  *  de gestión siempre piden contraseña. El Encargado entra de las dos formas:
  *  PIN en la planta y contraseña en la oficina (pedido del cliente, nov. 2026). */
 export const ROLES_CON_PIN: readonly Rol[] = ["OPERARIO", "RETIROS_MP", "DESPACHO", "MOLINO", "MATRICES", "ENCARGADO"];
+
+/**
+ * Indicadores (reunión 10/12/2026): Gerencia, Administración y Supervisión.
+ * Los montos (costo de materia prima, pedidos) sólo con `puedeVerPrecios`.
+ */
+export function puedeVerIndicadores(rol: Rol): boolean {
+  return ROLES_CON_PRECIOS.includes(rol) || rol === "SUPERVISOR";
+}
