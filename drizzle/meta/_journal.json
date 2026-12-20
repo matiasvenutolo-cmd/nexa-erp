@@ -148,6 +148,13 @@
       "when": 1796996731555,
       "tag": "0020_bolsas_sobrante_compras",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797773217365,
+      "tag": "0021_costos_mes",
+      "breakpoints": true
     }
   ]
 }

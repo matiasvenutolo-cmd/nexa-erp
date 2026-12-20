@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Calculator,
   Bell,
   Boxes,
   ClipboardList,
@@ -42,6 +43,7 @@ const ICONO: Record<string, React.ComponentType<{ size?: number; className?: str
   "/molino": Recycle,
   "/admin/usuarios": UserCog,
   "/admin/parametros": SlidersHorizontal,
+  "/admin/costos": Calculator,
   "/admin/historial": History,
 };
 

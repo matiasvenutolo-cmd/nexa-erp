@@ -155,6 +155,11 @@ export const estadoReclamoEnum = pgEnum("estado_reclamo", ["ABIERTO", "EN_ANALIS
  *  palletizado. Se define al cargarlo porque cambiarlo a último momento obliga
  *  a desarmar cajas. */
 export const formaEntregaEnum = pgEnum("forma_entrega", ["CAJA", "PALLET"]);
+/** Costos (docs/26): tres precios de materia prima; todos los masters comparten uno. */
+export const grupoCostoEnum = pgEnum("grupo_costo", ["COPOLIMERO", "PLASTOMER", "MASTER"]);
+/** Gastos del mes: de fábrica o de administración (para el subtotal sin administración). */
+export const tipoGastoEnum = pgEnum("tipo_gasto", ["FABRICA", "ADMINISTRACION"]);
+export const unidadPrecioEnum = pgEnum("unidad_precio", ["PIEZA", "M2"]);
 
 export const tipoAvisoEnum = pgEnum("tipo_aviso", ["PEDIDO_LISTO", "RECLAMO_NUEVO", "INFORME_RECLAMO", "ERROR_INFORMADO", "PEDIDO_MODIFICADO", "PEDIDO_MATERIA_PRIMA", "CAMBIO_MATRIZ", "COMPRA_MP", "MATERIAL_PIE"]);
 
@@ -350,6 +355,9 @@ export const producto = pgTable(
     esAccesorio: boolean("es_accesorio").notNull().default(false),
     activo: boolean("activo").notNull().default(true),
     observaciones: text("observaciones"),
+    /** Precio de lista sin IVA (docs/26), por pieza o por m². Para el margen. */
+    precioVenta: numeric("precio_venta", { precision: 14, scale: 2 }),
+    precioVentaPor: unidadPrecioEnum("precio_venta_por").notNull().default("PIEZA"),
   },
   (t) => [
     index("producto_familia_tipo_idx").on(t.familia, t.tipo),
@@ -379,6 +387,9 @@ export const materiaPrima = pgTable("materia_prima", {
   /** Sobrantes creados por el sistema: materiales que lo componen
    *  («5+16», ids ordenados), para reusar el código en la próxima producción. */
   composicion: text("composicion"),
+  /** Costos (dic. 2026, docs/26): grupo de precio del material. Null = sin
+   *  costo (la molienda: el ahorro ya aparece como menos material virgen). */
+  grupoCosto: grupoCostoEnum("grupo_costo"),
 });
 
 /**
@@ -1715,4 +1726,37 @@ export const descarteMolino = pgTable(
     fecha: timestamp("fecha", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("descarte_molino_pendiente_idx").on(t.moliendaEntregaId)],
+);
+
+/**
+ * Costos del mes (docs/26). Una fila por mes (`mes` = día 1). Un mes sin fila
+ * usa el último mes cargado anterior: los valores siguen vigentes hasta que se
+ * cargue uno nuevo. Nulos = sin cargar (el costo se marca incompleto).
+ */
+export const costoMes = pgTable("costo_mes", {
+  mes: date("mes", { mode: "string" }).primaryKey(),
+  precioCopolimero: numeric("precio_copolimero", { precision: 14, scale: 2 }),
+  precioPlastomer: numeric("precio_plastomer", { precision: 14, scale: 2 }),
+  precioMaster: numeric("precio_master", { precision: 14, scale: 2 }),
+  costoHoraOperario: numeric("costo_hora_operario", { precision: 14, scale: 2 }),
+  /** Horas de máquina de NEXA por mes para repartir los gastos (ej. 320). */
+  horasMaquinaMes: numeric("horas_maquina_mes", { precision: 10, scale: 2 }),
+  actualizadoEn: timestamp("actualizado_en", { withTimezone: true }).notNull().defaultNow(),
+  actualizadoPorId: integer("actualizado_por_id").references(() => usuario.id),
+});
+
+/** Gastos del mes: concepto, importe total y % que se lleva NEXA. */
+export const gastoMes = pgTable(
+  "gasto_mes",
+  {
+    id: serial("id").primaryKey(),
+    mes: date("mes", { mode: "string" }).notNull(),
+    concepto: text("concepto").notNull(),
+    tipo: tipoGastoEnum("tipo").notNull(),
+    importe: numeric("importe", { precision: 16, scale: 2 }).notNull(),
+    porcentajeNexa: numeric("porcentaje_nexa", { precision: 5, scale: 2 }).notNull(),
+    creadoEn: timestamp("creado_en", { withTimezone: true }).notNull().defaultNow(),
+    usuarioId: integer("usuario_id").references(() => usuario.id),
+  },
+  (t) => [index("gasto_mes_mes_idx").on(t.mes)],
 );

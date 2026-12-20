@@ -201,9 +201,13 @@ describe("Menú por áreas (minuta 15/10)", () => {
     expect(NAV_POR_ROL.GERENCIA.filter((i) => i.seccion === "Administración").map((i) => i.label)).toEqual([
       "Usuarios",
       "Parámetros",
+      // Docs/26: costos para el costo por pieza y el margen en Indicadores.
+      "Costos",
       "Configuración",
       "Historial de cambios",
     ]);
+    expect(NAV_POR_ROL.SUPERVISOR.some((i) => i.href === "/admin/costos")).toBe(false);
+    expect(rutaPermitida("OPERARIO", "/descargas/pedidos")).toBe(false);
     expect(rutaPermitida("DESPACHO", "/admin/usuarios")).toBe(false);
     expect(rutaPermitida("GERENCIA", "/admin/usuarios")).toBe(true);
     expect(rutaPermitida("OPERARIO", "/pedidos/nuevo")).toBe(false);

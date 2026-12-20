@@ -269,3 +269,86 @@ describe("Indicadores", () => {
     expect(periodosRapidos("2026-01-15")[1]).toMatchObject({ desde: "2025-12-01", hasta: "2025-12-31" });
   });
 });
+
+describe("Costos y reportes (docs/26)", () => {
+  it("carga de costos por mes, gastos, grupos y precio de venta; costo por pieza y margen", async () => {
+    const c = await import("@/lib/data/costos");
+    const { costosDelPeriodo } = await import("@/lib/data/indicadores");
+    const mes = `${hoy.slice(0, 7)}-01`;
+    const periodo = { desde: hoy, hasta: hoy };
+
+    // Sin valores: incompleto, nunca $ 0.
+    let k = await costosDelPeriodo(periodo);
+    expect(k.producciones).toBe(2);
+    expect(k.costo).toBeNull();
+    expect(k.faltantes).toEqual(expect.arrayContaining(["gastos"]));
+
+    // Sólo Gerencia y Administración cargan.
+    const vals = { precioCopolimero: 3000, precioPlastomer: 2500, precioMaster: 9000, costoHoraOperario: 5000, horasMaquinaMes: 320 };
+    expect((await c.guardarCostoMes(s.usuarios.ENCARGADO, mes, vals)).error).toBeTruthy();
+    expect((await c.guardarCostoMes(s.usuarios.GERENCIA_CONSULTA, mes, vals)).error).toBeTruthy();
+    expect((await c.guardarCostoMes(s.usuarios.GERENCIA, mes, { ...vals, horasMaquinaMes: 0 })).error).toBeTruthy();
+    expect((await c.guardarCostoMes(s.usuarios.GERENCIA, mes, vals, "arranque")).error).toBeUndefined();
+    expect((await c.guardarCostoMes(s.usuarios.ADMINISTRACION, mes, { ...vals, costoHoraOperario: 5200 })).error).toBeUndefined();
+    const hist = await db().select().from(schema.auditoriaConfig).where(and(eq(schema.auditoriaConfig.entidad, "costo_mes"), eq(schema.auditoriaConfig.campo, "costoHoraOperario")));
+    expect(hist.map((h) => h.valorNuevo)).toEqual(["5000", "5200"]);
+
+    expect((await c.agregarGasto(s.usuarios.GERENCIA, { mes, concepto: "Energía", tipo: "FABRICA", importe: 3_200_000, porcentajeNexa: 40 })).error).toBeUndefined();
+    expect((await c.agregarGasto(s.usuarios.GERENCIA, { mes, concepto: "Sueldos administrativos", tipo: "ADMINISTRACION", importe: 3_200_000, porcentajeNexa: 20 })).error).toBeUndefined();
+    expect((await c.agregarGasto(s.usuarios.GERENCIA, { mes, concepto: "x", tipo: "FABRICA", importe: 1, porcentajeNexa: 120 })).error).toBeTruthy();
+    // El mes siguiente propone los gastos del último mes cargado.
+    const sig = `${sumarDias(`${mes}`, 40).slice(0, 7)}-01`;
+    expect((await c.copiarGastos(s.usuarios.GERENCIA, sig)).error).toBeUndefined();
+    expect((await c.copiarGastos(s.usuarios.GERENCIA, sig)).error).toMatch(/ya tiene/);
+    const delMes = await c.costosDelMes(sig);
+    expect(delMes.gastos).toHaveLength(2);
+    expect(delMes.heredadoDe).toBe(mes);
+    const g = delMes.gastos.find((x) => x.concepto === "Energía")!;
+    expect((await c.editarGasto(s.usuarios.GERENCIA, g.id, { concepto: "Energía", tipo: "FABRICA", importe: 3_500_000, porcentajeNexa: 40 })).error).toBeUndefined();
+    expect((await c.quitarGasto(s.usuarios.GERENCIA, g.id)).error).toBeUndefined();
+
+    // Grupos: el copolímero de la semilla no tenía grupo (los tests no corren el backfill de la migración).
+    expect((await c.guardarGrupoCosto(s.usuarios.GERENCIA, s.materiaPrima.copo2240.id, "COPOLIMERO")).error).toBeUndefined();
+    expect((await c.guardarGrupoCosto(s.usuarios.GERENCIA, masterId, "MASTER")).error).toBeUndefined();
+
+    k = await costosDelPeriodo(periodo);
+    expect(k.faltantes).toEqual([]);
+    expect(k.costo).not.toBeNull();
+    expect(k.componentes.materiaPrima).toBeGreaterThan(0);
+    expect(k.costoPorPieza).toBeCloseTo(k.costo! / k.piezasBuenas, 2);
+    const prod = k.productos.find((x) => x.productoId === s.productos.rejNegro.id)!;
+    expect(prod.margen).toBeNull();
+
+    // Precio de venta por m² (la rejilla tiene 0,16 m²): margen por producto.
+    expect((await c.guardarPrecioVenta(s.usuarios.ENCARGADO, s.productos.rejNegro.id, 20000, "M2")).error).toBeTruthy();
+    expect((await c.guardarPrecioVenta(s.usuarios.GERENCIA, s.productos.rejNegro.id, 20000, "M2")).error).toBeUndefined();
+    k = await costosDelPeriodo(periodo);
+    const conPrecio = k.productos.find((x) => x.productoId === s.productos.rejNegro.id)!;
+    expect(conPrecio.precioVentaPieza).toBeCloseTo(3200, 2);
+    expect(conPrecio.margen!.monto).toBeCloseTo(3200 - conPrecio.costoPorPieza!, 2);
+    expect(k.detalle).toHaveLength(2);
+
+    // Sugerencia de precio: compras con precio del grupo (la del copolímero a $ 1.500 del test anterior).
+    const sug = await c.preciosSugeridos(mes);
+    expect(sug.COPOLIMERO?.precio).toBeCloseTo(1500, 2);
+  });
+
+  it("los reportes arman sus hojas y respetan precios", async () => {
+    const r = await import("@/lib/data/reportes");
+    const periodo = { desde: hoy, hasta: hoy };
+    const conCostos = await r.reporteIndicadores(periodo, true);
+    expect(conCostos.map((h) => h.nombre)).toContain("Costos por producto");
+    const sinCostos = await r.reporteIndicadores(periodo, false);
+    expect(sinCostos.map((h) => h.nombre)).not.toContain("Costos por producto");
+    expect(JSON.stringify(sinCostos)).not.toMatch(/Costo total/);
+    const [prod] = await r.reporteProduccion(periodo, false);
+    expect(prod.filas).toHaveLength(2);
+    expect(prod.columnas).not.toContain("Costo total ($)");
+    expect((await r.reporteProduccion(periodo, true))[0].columnas).toContain("Costo total ($)");
+    expect((await r.reporteStockProductos())[0].filas.length).toBeGreaterThan(0);
+    const mp = await r.reporteMateriaPrima(false);
+    expect(mp[0].columnas).toEqual(["Código", "Material", "Tipo", "Stock general (kg)"]);
+    const ped = await r.reportePedidos(false, hoy);
+    expect(ped[0].columnas).not.toContain("Total");
+  });
+});

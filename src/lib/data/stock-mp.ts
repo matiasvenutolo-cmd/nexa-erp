@@ -7,6 +7,7 @@
  * Todo cambio de saldo va con su movimiento (src/lib/data/ubicaciones.ts) y
  * queda en el historial con usuario, fecha, valor y motivo.
  */
+import { grupoPorDefecto } from "@/lib/costos-reglas";
 import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { compararCodigoMp, ordenTipoMp } from "@/lib/codigos-mp";
@@ -404,7 +405,10 @@ export async function altaMateriaPrima(
   const [ya] = await db.select({ id: materiaPrima.id }).from(materiaPrima).where(sql`lower(${materiaPrima.codigoInterno}) = lower(${codigo})`);
   if (ya) return { error: `Ya existe un material con el código ${codigo}.` };
   return db.transaction(async (tx) => {
-    const [m] = await tx.insert(materiaPrima).values({ codigoInterno: codigo, nombre, tipo: input.tipo, proveedor: input.proveedor?.trim() || null }).returning();
+    const [m] = await tx
+      .insert(materiaPrima)
+      .values({ codigoInterno: codigo, nombre, tipo: input.tipo, proveedor: input.proveedor?.trim() || null, grupoCosto: grupoPorDefecto(input.tipo, nombre) })
+      .returning();
     await registrarCambios(tx, actor.id, [{ entidad: "materia_prima", entidadId: m.id, campo: "alta", anterior: null, nuevo: `${codigo} · ${nombre} (${input.tipo})`, motivo: input.motivo }]);
     return { id: m.id };
   });

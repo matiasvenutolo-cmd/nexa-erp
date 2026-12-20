@@ -11,6 +11,7 @@ const TITULO: Record<string, { titulo: string; texto: string }> = {
     texto: "Recetas, mínimos, productos y colores. Cada cambio queda registrado con quién, cuándo y por qué.",
   },
   "/admin/parametros": { titulo: "Parámetros", texto: "Valores generales que usa el sistema en sus cálculos." },
+  "/admin/costos": { titulo: "Costos", texto: "Precios de materia prima, costo de la hora, gastos del mes y precios de venta: con esto Indicadores calcula el costo por pieza y el margen." },
   "/admin/usuarios": { titulo: "Usuarios", texto: "Quién entra al sistema y con qué rol." },
   "/admin/historial": { titulo: "Historial de cambios", texto: "Cada modificación con usuario, fecha, valor anterior, valor nuevo y motivo." },
 };

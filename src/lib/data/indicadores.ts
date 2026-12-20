@@ -15,6 +15,8 @@
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { cicloProduccion, color, compraMp, despacho, despachoLinea, materiaPrima, movimiento, pedido, pedidoLinea, producto, turnoProduccion, usuario } from "@/lib/db/schema";
+import { calcularCosto, margen, precioPorPieza, type Componentes, type Faltante, type GrupoCosto } from "@/lib/costos-reglas";
+import { vigentesPorMes } from "@/lib/data/costos";
 
 const ZONA = "America/Argentina/Buenos_Aires";
 const diaDe = (col: unknown) => sql`(${col} at time zone ${ZONA})::date`;
@@ -141,6 +143,214 @@ export async function indicadoresProduccion({ desde, hasta }: Periodo) {
     sinPrecio,
     costoPorPieza: total.piezas > 0 && sinPrecio.length === 0 && costoUsd === 0 ? r2(costoArs / total.piezas) : null,
     costoPorM2: total.m2 > 0 && sinPrecio.length === 0 && costoUsd === 0 ? r2(costoArs / total.m2) : null,
+  };
+}
+
+/**
+ * Costos del período (docs/26): cada producción terminada con los valores
+ * vigentes del mes en que terminó. Por producto: costo, costo por pieza (las
+ * que pasaron a stock), por m², precio de venta sin IVA y margen. Lo que falta
+ * cargar se lista; el costo de un producto con faltantes es «incompleto».
+ */
+export async function costosDelPeriodo({ desde, hasta }: Periodo) {
+  const ciclos = await db
+    .select({
+      id: cicloProduccion.id,
+      inyectora: cicloProduccion.inyectora,
+      inicio: cicloProduccion.fechaInicio,
+      fin: cicloProduccion.fechaFin,
+      rebarba: cicloProduccion.rebarbaKg,
+      scrap: cicloProduccion.scrapKg,
+      descarteKg: cicloProduccion.descarteKg,
+      mes: sql<string>`to_char(${cicloProduccion.fechaFin} at time zone ${ZONA}, 'YYYY-MM-01')`,
+      piezas: cicloProduccion.piezasProducidas,
+      descartadas: cicloProduccion.piezasDescartadas,
+      aStock: cicloProduccion.piezasEntregadas,
+      productoId: producto.id,
+      codigo: producto.codigo,
+      descripcion: producto.descripcion,
+      color: color.nombre,
+      m2: producto.m2PorUnidad,
+      precio: producto.precioVenta,
+      por: producto.precioVentaPor,
+    })
+    .from(cicloProduccion)
+    .leftJoin(producto, eq(cicloProduccion.productoId, producto.id))
+    .leftJoin(color, eq(producto.colorId, color.id))
+    .where(and(isNotNull(cicloProduccion.fechaFin), eq(cicloProduccion.cancelada, false), sql`${diaDe(cicloProduccion.fechaFin)} between ${desde} and ${hasta}`));
+  const ids = ciclos.map((c) => c.id);
+  const consumos = ids.length
+    ? await db
+        .select({ cicloId: movimiento.origenId, grupo: materiaPrima.grupoCosto, kg: sql<number>`sum(abs(${movimiento.cantidad}))`.mapWith(Number) })
+        .from(movimiento)
+        .innerJoin(materiaPrima, eq(movimiento.materiaPrimaId, materiaPrima.id))
+        .where(and(eq(movimiento.origen, "CONSUMO"), inArray(movimiento.origenId, ids)))
+        .groupBy(movimiento.origenId, materiaPrima.grupoCosto)
+    : [];
+  const vigentes = await vigentesPorMes();
+
+  const cero = (): Componentes => ({ materiaPrima: 0, manoDeObra: 0, fabrica: 0, administracion: 0 });
+  const sumar = (a: Componentes, b: Componentes) => {
+    a.materiaPrima += b.materiaPrima;
+    a.manoDeObra += b.manoDeObra;
+    a.fabrica += b.fabrica;
+    a.administracion += b.administracion;
+  };
+  type Acc = {
+    productoId: number | null;
+    codigo: string;
+    nombre: string;
+    m2: number | null;
+    precio: number | null;
+    por: "PIEZA" | "M2";
+    producciones: number;
+    piezasBuenas: number;
+    horas: number;
+    kg: Partial<Record<GrupoCosto, number>>;
+    componentes: Componentes;
+    faltantes: Set<Faltante>;
+  };
+  const porProducto = new Map<number | null, Acc>();
+  const total = { componentes: cero(), piezasBuenas: 0, m2: 0, horas: 0, faltantes: new Set<Faltante>() };
+  const meses = new Set<string>();
+  const faltantesPorMes = new Map<string, Set<Faltante>>();
+  const detalle: {
+    id: number;
+    inyectora: string;
+    inicio: Date;
+    fin: Date | null;
+    codigo: string;
+    nombre: string;
+    piezas: number | null;
+    descartadas: number | null;
+    aStock: number;
+    horas: number;
+    kgPorGrupo: Partial<Record<GrupoCosto, number>>;
+    kgSinCosto: number;
+    rebarbaKg: number;
+    scrapKg: number;
+    descarteKg: number;
+    componentes: Componentes;
+    costo: number | null;
+    faltantes: Faltante[];
+  }[] = [];
+  for (const c of ciclos.sort((a, b) => a.inicio.getTime() - b.inicio.getTime())) {
+    const h = c.fin ? horas(c.inicio, c.fin) : 0;
+    const kgPorGrupo: Partial<Record<GrupoCosto, number>> = {};
+    let kgSinCosto = 0;
+    for (const x of consumos.filter((k) => k.cicloId === c.id)) {
+      if (x.grupo) kgPorGrupo[x.grupo] = (kgPorGrupo[x.grupo] ?? 0) + x.kg;
+      else kgSinCosto += x.kg;
+    }
+    const v = vigentes(c.mes);
+    meses.add(c.mes);
+    const costo = calcularCosto({ kgPorGrupo, horas: h }, v);
+    const buenas = c.aStock ?? Math.max(0, (c.piezas ?? 0) - (c.descartadas ?? 0));
+    const a =
+      porProducto.get(c.productoId) ??
+      porProducto
+        .set(c.productoId, {
+          productoId: c.productoId,
+          codigo: c.codigo ?? "—",
+          nombre: c.descripcion ? `${c.descripcion}${c.color ? ` · ${c.color}` : ""}` : "Sin producto",
+          m2: c.m2 != null ? Number(c.m2) : null,
+          precio: c.precio != null ? Number(c.precio) : null,
+          por: c.por ?? "PIEZA",
+          producciones: 0,
+          piezasBuenas: 0,
+          horas: 0,
+          kg: {},
+          componentes: cero(),
+          faltantes: new Set(),
+        })
+        .get(c.productoId)!;
+    a.producciones++;
+    a.piezasBuenas += buenas;
+    a.horas += h;
+    for (const [g, kg] of Object.entries(kgPorGrupo) as [GrupoCosto, number][]) a.kg[g] = (a.kg[g] ?? 0) + kg;
+    sumar(a.componentes, costo.componentes);
+    costo.faltantes.forEach((f) => a.faltantes.add(f));
+    sumar(total.componentes, costo.componentes);
+    costo.faltantes.forEach((f) => total.faltantes.add(f));
+    if (costo.faltantes.length) {
+      const fm = faltantesPorMes.get(c.mes) ?? faltantesPorMes.set(c.mes, new Set()).get(c.mes)!;
+      costo.faltantes.forEach((f) => fm.add(f));
+    }
+    detalle.push({
+      id: c.id,
+      inyectora: c.inyectora,
+      inicio: c.inicio,
+      fin: c.fin,
+      codigo: c.codigo ?? "—",
+      nombre: c.descripcion ? `${c.descripcion}${c.color ? ` · ${c.color}` : ""}` : "Sin producto",
+      piezas: c.piezas,
+      descartadas: c.descartadas,
+      aStock: buenas,
+      horas: r2(h),
+      kgPorGrupo,
+      kgSinCosto: r3(kgSinCosto),
+      rebarbaKg: Number(c.rebarba ?? 0),
+      scrapKg: Number(c.scrap ?? 0),
+      descarteKg: Number(c.descarteKg ?? 0),
+      componentes: costo.componentes,
+      costo: costo.faltantes.length ? null : costo.total,
+      faltantes: costo.faltantes,
+    });
+    total.piezasBuenas += buenas;
+    total.m2 += c.m2 != null ? buenas * Number(c.m2) : 0;
+    total.horas += h;
+  }
+  const totalDe = (k: Componentes) => r2(k.materiaPrima + k.manoDeObra + k.fabrica + k.administracion);
+  const redondear = (k: Componentes): Componentes => ({ materiaPrima: r2(k.materiaPrima), manoDeObra: r2(k.manoDeObra), fabrica: r2(k.fabrica), administracion: r2(k.administracion) });
+  const productos = [...porProducto.values()]
+    .map((a) => {
+      const costo = totalDe(a.componentes);
+      const completo = a.faltantes.size === 0;
+      const porPieza = completo && a.piezasBuenas > 0 ? r2(costo / a.piezasBuenas) : null;
+      const venta = precioPorPieza(a.precio, a.por, a.m2);
+      return {
+        productoId: a.productoId,
+        codigo: a.codigo,
+        nombre: a.nombre,
+        producciones: a.producciones,
+        piezasBuenas: a.piezasBuenas,
+        horas: r2(a.horas),
+        kgPorGrupo: Object.fromEntries(Object.entries(a.kg).map(([g, kg]) => [g, r3(kg)])) as Partial<Record<GrupoCosto, number>>,
+        componentes: redondear(a.componentes),
+        costo: completo ? costo : null,
+        sinAdministracion: completo ? r2(costo - a.componentes.administracion) : null,
+        costoPorPieza: porPieza,
+        costoPorM2: porPieza != null && a.m2 ? r2(porPieza / a.m2) : null,
+        precioVentaPieza: venta != null ? r2(venta) : null,
+        margen: margen(venta, porPieza),
+        faltantes: [...a.faltantes],
+      };
+    })
+    .sort((x, y) => y.piezasBuenas - x.piezasBuenas);
+  const completo = total.faltantes.size === 0;
+  const costoTotal = totalDe(total.componentes);
+  // Margen del período: sólo con los productos que tienen costo y precio.
+  const conMargen = productos.filter((p) => p.margen && p.costoPorPieza != null && p.precioVentaPieza != null);
+  const ventas = conMargen.reduce((t, p) => t + p.precioVentaPieza! * p.piezasBuenas, 0);
+  const costos = conMargen.reduce((t, p) => t + p.costoPorPieza! * p.piezasBuenas, 0);
+  return {
+    producciones: ciclos.length,
+    meses: [...meses].sort(),
+    valoresDe: [...meses].sort().map((m) => ({ ...vigentes(m), deMes: m })),
+    componentes: redondear(total.componentes),
+    costo: completo ? costoTotal : null,
+    sinAdministracion: completo ? r2(costoTotal - total.componentes.administracion) : null,
+    piezasBuenas: total.piezasBuenas,
+    m2: r2(total.m2),
+    costoPorPieza: completo && total.piezasBuenas > 0 ? r2(costoTotal / total.piezasBuenas) : null,
+    costoPorM2: completo && total.m2 > 0 ? r2(costoTotal / total.m2) : null,
+    faltantes: [...total.faltantes],
+    /** Qué falta en cada mes del período (un período puede abarcar meses sin cargar). */
+    faltantesPorMes: [...faltantesPorMes.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([mes, f]) => ({ mes, faltantes: [...f] })),
+    productos,
+    margenPeriodo: ventas > 0 ? { productos: conMargen.length, pct: r2(((ventas - costos) / ventas) * 100) } : null,
+    sinPrecioVenta: productos.filter((p) => p.precioVentaPieza == null).length,
+    detalle,
   };
 }
 

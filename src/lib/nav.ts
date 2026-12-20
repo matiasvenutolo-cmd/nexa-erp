@@ -66,6 +66,7 @@ function itemsAdministracion(r: Rol): ItemNav[] {
   const items: (ItemNav | false)[] = [
     ver("/admin/usuarios") && { href: "/admin/usuarios", label: "Usuarios", seccion: "Administración" },
     ver("/admin/parametros") && { href: "/admin/parametros", label: "Parámetros", seccion: "Administración" },
+    ver("/admin/costos") && { href: "/admin/costos", label: "Costos", seccion: "Administración" },
     config != null && { href: config.href, label: "Configuración", seccion: "Administración" },
     ver("/admin/historial") && { href: "/admin/historial", label: "Historial de cambios", seccion: "Administración" },
   ];
@@ -124,6 +125,8 @@ export function rutaPermitida(rol: Rol, pathname: string): boolean {
   const bajo = (base: string) => pathname === base || pathname.startsWith(`${base}/`);
   if (bajo("/pedidos/nuevo")) return puedeCrearPedido(rol);
   if (bajo("/taller")) return puedeOperarTaller(rol);
+  // Descargas en Excel (docs/26): cada reporte vuelve a chequear el permiso de su pantalla.
+  if (bajo("/descargas")) return rol !== "OPERARIO";
   if (bajo("/admin")) return NAV_POR_ROL[rol].some((i) => i.href.startsWith("/admin"));
   return NAV_POR_ROL[rol].some((item) => bajo(item.href));
 }

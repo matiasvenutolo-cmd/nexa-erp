@@ -1,3 +1,4 @@
+import { DescargarExcel } from "@/components/descargar-excel";
 import Link from "next/link";
 import { puedeContarMp } from "@/lib/data/conteo-mp";
 import { listarMoliendas } from "@/lib/data/molino";
@@ -199,6 +200,7 @@ async function Stock({
           {soloAlertas && <input type="hidden" name="alertas" value="1" />}
           <input type="search" name="texto" defaultValue={sp.texto ?? ""} placeholder="Buscar material…" className="input w-56" />
         </form>
+        <DescargarExcel href="/descargas/materia-prima" />
       </div>
       {editaMateriales && <AgregarMaterial />}
       <div className="panel overflow-x-auto p-0">

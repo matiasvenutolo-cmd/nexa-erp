@@ -19,6 +19,7 @@
  *   saldo a pie de máquina de todas sus líneas es cero, justificando lo que no
  *   cierra. No se ajustan cantidades solas ni se borra historial.
  */
+import { grupoPorDefecto } from "@/lib/costos-reglas";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { compararCodigoMp } from "@/lib/codigos-mp";
 import { partidaNexaSql } from "@/lib/data/partida-sql";
@@ -763,7 +764,7 @@ export async function registrarSobrante(
         if (sug.id != null) {
           [destino] = await tx.select().from(materiaPrima).where(eq(materiaPrima.id, sug.id));
         } else {
-          [destino] = await tx.insert(materiaPrima).values({ codigoInterno: sug.codigo, nombre: sug.nombre, tipo: "SOBRANTE", composicion: sug.clave }).returning();
+          [destino] = await tx.insert(materiaPrima).values({ codigoInterno: sug.codigo, nombre: sug.nombre, tipo: "SOBRANTE", composicion: sug.clave, grupoCosto: grupoPorDefecto("SOBRANTE", sug.nombre) }).returning();
           creado = true;
           await registrarCambios(tx, actor.id, [{ entidad: "materia_prima", entidadId: destino.id, campo: "alta", anterior: null, nuevo: `${sug.codigo} · ${sug.nombre} (SOBRANTE, creado al registrar el sobrante)` }]);
         }

@@ -1,6 +1,7 @@
 import type { usuario } from "@/lib/db/schema";
 import {
   puedeAdministrarOperarios,
+  puedeEditarCostos,
   puedeEditarMinMax,
   puedeEditarParametrosProduccion,
   puedeEditarRecetas,
@@ -22,6 +23,8 @@ export const SECCIONES_ADMIN: { href: string; label: string; grupo: "config" | "
   { href: "/admin/master", label: "Master y dosificación", grupo: "config", permiso: puedeEditarParametrosProduccion },
   { href: "/admin/colores", label: "Colores", grupo: "config", permiso: puedeGestionarColores },
   { href: "/admin/parametros", label: "Parámetros", grupo: "propia", permiso: puedeEditarParametrosProduccion },
+  // Costos (docs/26): Gerencia y Administración cargan; Gerencia de consulta mira.
+  { href: "/admin/costos", label: "Costos", grupo: "propia", permiso: (r) => puedeEditarCostos(r) || r === "GERENCIA_CONSULTA" },
   { href: "/admin/usuarios", label: "Usuarios", grupo: "propia", permiso: puedeAdministrarOperarios },
   // Gerencia de consulta mira datos y reportes: ve el historial, no edita nada.
   { href: "/admin/historial", label: "Historial de cambios", grupo: "propia", permiso: (r) => puedeVerPanelAdmin(r) || r === "GERENCIA_CONSULTA" },

@@ -1,3 +1,4 @@
+import { DescargarExcel } from "@/components/descargar-excel";
 import Link from "next/link";
 import { Suspense } from "react";
 import {
@@ -74,11 +75,14 @@ export default async function PedidosPage({
           <h1>Pedidos{sp.archivados === "1" ? " archivados" : ""}</h1>
           <p>Qué pidió cada cliente, para cuándo, y qué se puede armar o despachar.</p>
         </div>
-        {puedeCrearPedido(usuario.rol) && (
-          <Link href="/pedidos/nuevo" className="btn btn-primary">
-            + Nuevo pedido
-          </Link>
-        )}
+        <div className="flex flex-wrap gap-2">
+          <DescargarExcel href="/descargas/pedidos" className="btn btn-outline" />
+          {puedeCrearPedido(usuario.rol) && (
+            <Link href="/pedidos/nuevo" className="btn btn-primary">
+              + Nuevo pedido
+            </Link>
+          )}
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">

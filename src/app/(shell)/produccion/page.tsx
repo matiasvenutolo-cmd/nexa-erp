@@ -470,8 +470,20 @@ async function Historial() {
   const ciclos = await listarCiclos(60);
   return (
     <section className="panel overflow-x-auto p-0">
-      <div className="px-5 pt-4">
+      <div className="flex flex-wrap items-end justify-between gap-3 px-5 pt-4">
         <h2 className="panel-titulo">Producciones</h2>
+        {/* Docs/26: producciones del período con piezas, horas, consumo, descarte (y costo para Gerencia). */}
+        <form action="/descargas/produccion" className="flex flex-wrap items-end gap-2 pb-2">
+          <label className="campo">
+            <span>Desde</span>
+            <input type="date" name="desde" defaultValue={`${hoyISO().slice(0, 7)}-01`} className="input" />
+          </label>
+          <label className="campo">
+            <span>Hasta</span>
+            <input type="date" name="hasta" defaultValue={hoyISO()} className="input" />
+          </label>
+          <button className="btn btn-outline btn-sm">Descargar Excel</button>
+        </form>
       </div>
       <table className="tabla">
         <thead>

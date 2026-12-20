@@ -391,3 +391,12 @@ export const ROLES_CON_PIN: readonly Rol[] = ["OPERARIO", "RETIROS_MP", "DESPACH
 export function puedeVerIndicadores(rol: Rol): boolean {
   return ROLES_CON_PRECIOS.includes(rol) || rol === "SUPERVISOR";
 }
+
+/**
+ * Costos (docs/26): cargan precios de materia prima, costo de la hora, gastos
+ * del mes y precios de venta. Gerencia de consulta los ve pero no los cambia.
+ */
+export function puedeEditarCostos(rol: Rol): boolean {
+  return rol === "GERENCIA" || rol === "ADMINISTRACION";
+}
+

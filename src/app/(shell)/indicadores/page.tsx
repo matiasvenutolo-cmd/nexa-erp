@@ -1,8 +1,11 @@
+import { DescargarExcel } from "@/components/descargar-excel";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getUsuarioActual } from "@/lib/session";
-import { puedeVerIndicadores, puedeVerPrecios } from "@/lib/auth/permisos";
-import { indicadoresProduccion, indicadoresTurnos, indicadoresVentas, periodosRapidos } from "@/lib/data/indicadores";
+import { puedeEditarCostos, puedeVerIndicadores, puedeVerPrecios } from "@/lib/auth/permisos";
+import { costosDelPeriodo, indicadoresProduccion, indicadoresTurnos, indicadoresVentas, periodosRapidos } from "@/lib/data/indicadores";
+import { FALTANTE_LABEL } from "@/lib/costos-reglas";
+import { BotonImprimir } from "@/components/boton-imprimir";
 import { fmtFecha, fmtMoneda, fmtNumero, hoyISO } from "@/lib/format";
 import { fmtPeso } from "@/lib/presentaciones";
 
@@ -25,20 +28,36 @@ export default async function IndicadoresPage({ searchParams }: { searchParams: 
   let hasta = sp.hasta && FECHA.test(sp.hasta) ? sp.hasta : hoy;
   if (desde > hasta) [desde, hasta] = [hasta, desde];
   const periodo = { desde, hasta };
-  const [p, t, v] = await Promise.all([indicadoresProduccion(periodo), indicadoresTurnos(periodo), indicadoresVentas(periodo)]);
+  const [p, t, v, costos] = await Promise.all([
+    indicadoresProduccion(periodo),
+    indicadoresTurnos(periodo),
+    indicadoresVentas(periodo),
+    precios ? costosDelPeriodo(periodo) : Promise.resolve(null),
+  ]);
+  const cargaCostos = puedeEditarCostos(usuario.rol);
 
   return (
     <div className="space-y-6">
-      <div className="encabezado mb-0">
+      <div className="hidden items-center justify-between border-b border-border pb-2 text-xs text-foreground-muted print:flex">
+        <span className="font-semibold text-brand-azul">NEXA · Informe de gerencia</span>
+        <span>
+          Generado el {fmtFecha(`${hoy}T12:00:00`)} por {usuario.nombre}
+        </span>
+      </div>
+      <div className="encabezado mb-0 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1>Indicadores</h1>
           <p>
             Del {fmtFecha(`${desde}T12:00:00`)} al {fmtFecha(`${hasta}T12:00:00`)}: producciones terminadas, materia prima consumida, turnos y pedidos del período.
           </p>
         </div>
+        <div className="flex flex-wrap gap-2 print:hidden">
+          <DescargarExcel href={`/descargas/indicadores?desde=${desde}&hasta=${hasta}`} />
+          <BotonImprimir texto="Imprimir o guardar PDF" />
+        </div>
       </div>
 
-      <form className="flex flex-wrap items-end gap-2" action="/indicadores">
+      <form className="flex flex-wrap items-end gap-2 print:hidden" action="/indicadores">
         {rapidos.map((r) => (
           <Link
             key={r.id}
@@ -74,6 +93,8 @@ export default async function IndicadoresPage({ searchParams }: { searchParams: 
           </div>
         )}
       </section>
+
+      {costos && <Costos c={costos} carga={cargaCostos} />}
 
       {p.total.producciones > 0 && (
         <div className="grid gap-4 xl:grid-cols-2">
@@ -230,8 +251,8 @@ export default async function IndicadoresPage({ searchParams }: { searchParams: 
               </tbody>
             </table>
             <p className="px-5 pb-4 pt-2 text-xs text-foreground-muted">
-              {fmtNumero(t.turnos, 0)} turnos · {fmtNumero(t.horas, 1)} horas · {fmtNumero(t.piezas, 0)} piezas. El costo de mano de obra se calcula cuando se defina el costo de
-              la hora (todavía no está en el sistema).
+              {fmtNumero(t.turnos, 0)} turnos · {fmtNumero(t.horas, 1)} horas · {fmtNumero(t.piezas, 0)} piezas.
+              {precios && " El costo de mano de obra está en el bloque de costos (horas de máquina × costo de la hora)."}
             </p>
           </>
         )}
@@ -254,8 +275,112 @@ export default async function IndicadoresPage({ searchParams }: { searchParams: 
 function Dato({ valor, label }: { valor: string; label: string }) {
   return (
     <div className="stat-card">
-      <div className="stat-valor">{valor}</div>
+      <div className="stat-valor whitespace-nowrap">{valor}</div>
       <div className="stat-label">{label}</div>
     </div>
+  );
+}
+
+type CostosPeriodo = NonNullable<Awaited<ReturnType<typeof costosDelPeriodo>>>;
+const pesos = (n: number | null) => (n == null ? "—" : `$ ${fmtNumero(n, 2)}`);
+const MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+const mesCorto = (m: string) => `${MESES[Number(m.slice(5, 7)) - 1]} ${m.slice(2, 4)}`;
+
+/** Costos del período (docs/26): composición, costo por pieza y por m², margen por producto. */
+function Costos({ c, carga }: { c: CostosPeriodo; carga: boolean }) {
+  if (c.producciones === 0) return null;
+  const comp = c.componentes;
+  const suma = comp.materiaPrima + comp.manoDeObra + comp.fabrica + comp.administracion;
+  const filas = [
+    { label: "Materia prima", valor: comp.materiaPrima },
+    { label: "Mano de obra", valor: comp.manoDeObra },
+    { label: "Gastos de fábrica", valor: comp.fabrica },
+    { label: "Gastos de administración", valor: comp.administracion },
+  ];
+  const linkCostos = carga ? (
+    <Link href="/admin/costos" className="font-medium text-accent hover:underline print:hidden">
+      Cargar en Administración → Costos
+    </Link>
+  ) : null;
+  return (
+    <section className="space-y-3">
+      <h2 className="panel-titulo">Costos</h2>
+      {c.faltantes.length > 0 && (
+        <div className="aviso aviso-alerta text-sm">
+          Costo incompleto. Falta cargar{" "}
+          {c.faltantesPorMes.map((x, i) => (
+            <span key={x.mes}>
+              {i > 0 && "; "}
+              {c.faltantesPorMes.length > 1 || c.meses.length > 1 ? <strong>{mesCorto(x.mes)}: </strong> : null}
+              {x.faltantes.map((f) => FALTANTE_LABEL[f]).join(", ")}
+            </span>
+          ))}
+          . Mientras falte, el costo no se muestra (no se toma como $ 0). {linkCostos}
+        </div>
+      )}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        <Dato valor={pesos(c.costoPorM2)} label="Costo por m²" />
+        <Dato valor={pesos(c.costoPorPieza)} label={`Costo por pieza (${fmtNumero(c.piezasBuenas, 0)} a stock)`} />
+        <Dato valor={c.margenPeriodo ? `${fmtNumero(c.margenPeriodo.pct, 1)} %` : "—"} label={c.margenPeriodo ? `Margen (${c.margenPeriodo.productos} productos con precio)` : "Margen (falta el precio de venta)"} />
+        <Dato valor={c.costo != null ? fmtMoneda(c.costo) : "—"} label="Costo total de lo producido" />
+        <Dato valor={c.sinAdministracion != null ? fmtMoneda(c.sinAdministracion) : "—"} label="Costo sin administración" />
+      </div>
+      <div className="grid gap-4 xl:grid-cols-[1fr_2fr]">
+        <section className="panel overflow-x-auto p-0">
+          <h3 className="panel-titulo px-5 pt-4">Composición{c.faltantes.length > 0 && <span className="ml-2 text-xs font-normal text-foreground-muted">(parcial: sólo lo que tiene valor cargado)</span>}</h3>
+          <table className="tabla">
+            <tbody>
+              {filas.map((f) => (
+                <tr key={f.label}>
+                  <td>{f.label}</td>
+                  <td className="whitespace-nowrap text-right tabular-nums">{fmtMoneda(f.valor)}</td>
+                  <td className="text-right tabular-nums text-foreground-muted">{suma > 0 ? `${fmtNumero((f.valor / suma) * 100, 0)} %` : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="px-5 pb-4 pt-2 text-xs text-foreground-muted">
+            Valores de {c.valoresDe.map((x) => `${mesCorto(x.deMes)}${x.mes && x.mes !== x.deMes ? ` (con los de ${mesCorto(x.mes)})` : ""}`).join(", ")}. Materia prima: kg consumidos × precio de su grupo. Mano de obra y gastos: por hora de máquina.
+          </p>
+        </section>
+        <section className="panel overflow-x-auto p-0">
+          <h3 className="panel-titulo px-5 pt-4">Costo y margen por producto</h3>
+          <table className="tabla">
+            <thead>
+              <tr>
+                <th>Producto</th>
+                <th className="text-right">A stock</th>
+                <th className="text-right">Costo por pieza</th>
+                <th className="text-right">Por m²</th>
+                <th className="text-right">Precio sin IVA</th>
+                <th className="text-right">Margen</th>
+              </tr>
+            </thead>
+            <tbody>
+              {c.productos.map((x) => (
+                <tr key={x.codigo}>
+                  <td>
+                    <span className="font-mono text-xs">{x.codigo}</span>
+                    <span className="block text-xs text-foreground-muted">{x.nombre}</span>
+                  </td>
+                  <td className="whitespace-nowrap text-right tabular-nums">{fmtNumero(x.piezasBuenas, 0)}</td>
+                  <td className="whitespace-nowrap text-right tabular-nums">{x.costoPorPieza != null ? pesos(x.costoPorPieza) : <span className="text-xs text-foreground-muted">incompleto</span>}</td>
+                  <td className="whitespace-nowrap text-right tabular-nums">{pesos(x.costoPorM2)}</td>
+                  <td className="whitespace-nowrap text-right tabular-nums">{x.precioVentaPieza != null ? pesos(x.precioVentaPieza) : <span className="text-xs text-foreground-muted">sin precio</span>}</td>
+                  <td className={`text-right tabular-nums ${x.margen && x.margen.pct < 0 ? "font-semibold text-[var(--estado-critico-fg)]" : ""}`}>
+                    {x.margen ? `${fmtNumero(x.margen.pct, 1)} %` : "—"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {c.sinPrecioVenta > 0 && (
+            <p className="px-5 pb-4 pt-2 text-xs text-foreground-muted">
+              {c.sinPrecioVenta} {c.sinPrecioVenta === 1 ? "producto sin precio de venta" : "productos sin precio de venta"}: sin margen. {linkCostos}
+            </p>
+          )}
+        </section>
+      </div>
+    </section>
   );
 }

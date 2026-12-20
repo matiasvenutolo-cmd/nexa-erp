@@ -1,3 +1,4 @@
+import { DescargarExcel } from "@/components/descargar-excel";
 import Link from "next/link";
 import { listarProductos, type FilaProducto } from "@/lib/data/catalogo";
 import { getUsuarioActual } from "@/lib/session";
@@ -65,6 +66,7 @@ export default async function CatalogoPage({
           <Link href="/catalogo/movimientos" className="font-medium text-accent hover:underline">
             Movimientos de productos →
           </Link>
+          <DescargarExcel href="/descargas/stock-productos" className="font-medium text-accent hover:underline" />
         </div>
       </div>
 

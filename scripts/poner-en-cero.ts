@@ -14,8 +14,14 @@
  *       (el ledger explica el paso a 0; no se borran movimientos) y las cajas
  *       que seguían vigentes pasan a BAJA (no se pueden volver a piquear).
  *     - Deja constancia en la auditoría.
- *     No toca materia prima, productos, recetas, colores, producciones, tandas
- *     ni usuarios.
+ *     - Los pallets de pedidos palletizados quedan sin renglón (pasan a BAJA
+ *       como las cajas).
+ *     No toca materia prima, productos, recetas, colores, producciones, tandas,
+ *     costos ni usuarios.
+ *
+ *  Revisado el 20/12/2026 (pedido de Matías: dejarlo listo para borrar los
+ *  pedidos y clientes de prueba; se corre cuando él avise). Probado contra una
+ *  copia local de la base.
  *  --reiniciar-numeracion: los próximos pedidos/clientes/reclamos/despachos
  *     vuelven a empezar en 1 (opcional; los movimientos viejos conservan su
  *     referencia numérica a los despachos borrados).
@@ -130,6 +136,8 @@ async function main() {
       sql`update color set cliente_id = null where cliente_id is not null`,
       sql`delete from cliente`,
       sql`update caja set estado = 'BAJA' where estado <> 'BAJA'`,
+      // Pallets de pedidos palletizados (08/12/2026): el renglón ya no existe.
+      sql`update caja set pedido_linea_id = null where pedido_linea_id is not null`,
     ]) {
       await tx.execute(sentencia);
     }
