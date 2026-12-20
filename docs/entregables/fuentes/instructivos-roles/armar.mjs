@@ -411,6 +411,47 @@ const ROLES = [
       ),
     ],
   },
+  {
+    archivo: "9 - Molino",
+    corto: "Molino",
+    titulo: "Molino",
+    quienes: "Yesica Troncoso · Molino",
+    entrar: ENTRAR_PLANTA + " Al entrar abre directo la pantalla de Molino. Se usa desde el celular o la PC.",
+    paginas: [
+      fila(
+        bloque("Qué se registra acá", lista(
+          "Lo que llega al molino para moler (el <b>descarte</b>: coladas, piezas falladas, scrap) y la <b>molienda</b> que sale, pesada por bolsón o canasto.",
+          "La molienda se maneja aparte del <b>sobrante</b> (material sin moler que vuelve de la tolva o de una bolsa abierta): el sobrante lo pesa Materia prima.",
+          "El descarte no es stock. La molienda entra al stock general recién cuando Materia prima confirma que la recibió.",
+          "Arriba se ven los kg de descarte por moler y las entregas que Materia prima todavía no confirmó.",
+        )) +
+        bloque("1 · Recibir un descarte", pasos(
+          "En «Recibir descarte», <b>Origen</b>: de dónde viene (por ejemplo, «Inyectora 8, colada»).",
+          "<b>Producción</b> (opcional): si se sabe, elegir de qué producción salió (número y máquina).",
+          "<b>Material / composición</b>: qué es, por ejemplo «Rejilla negro (2240P + master negro)».",
+          `<b>Peso (kg)</b> y, si hace falta, observaciones → ${b("Registrar descarte")}.`,
+          "Queda en la tabla «Descarte pendiente de moler» hasta que se muele.",
+        )),
+        web("mol-inicio", "Molino") + web("mol-descarte", "Molino → Recibir descarte", "Al registrar, avisa «Descarte recibido» con los kg."),
+      ),
+      fila(
+        bloque("2 · Moler y entregar a Materia prima", pasos(
+          "Moler y pesar el bolsón o canasto.",
+          "En «Entregar molienda a Materia Prima», <b>Código de molienda</b>: elegir de la lista (por ejemplo, «401 - molienda p. rejillas»). Si falta un código, lo da de alta Materia prima.",
+          "<b>Bolsón / canasto</b>: cómo está identificado (por ejemplo, «n4»).",
+          "<b>Peso pesado (kg)</b> y observaciones si hace falta.",
+          "Tildar los descartes que se molieron en ese bolsón.",
+          `${b("Entregar a MP")}. En «Moliendas entregadas» queda como «Entregada, falta confirmar».`,
+        )) +
+        bloque("3 · Materia prima confirma", pasos(
+          `Daniela ve la entrega en ${ir("Molino")} y la pesa: ${b("Confirmar recepción")} (con su peso, si da distinto) o ${b("Rechazar")} con el motivo.`,
+          "Confirmada, pasa a «Recibida en MP» y entra al stock general con el número de bolsón. Rechazada, no entra al stock.",
+        )) +
+        nota("Si algo se cargó mal (peso, código, descarte): «Informar un error» abajo de la pantalla, con el dato correcto. Lo corrige Supervisión."),
+        web("mol-entregar", "Molino → Entregar molienda") + web("mol-mp", "Molino · lo que ve Materia prima") + web("mol-entregadas", "Molino → Moliendas entregadas"),
+      ),
+    ],
+  },
 ];
 
 // ── salida ──────────────────────────────────────────────────────────────
@@ -419,7 +460,7 @@ const req = createRequire(process.env.PW_DIR ? join(process.env.PW_DIR, "x.js") 
 const { chromium } = req("playwright-core");
 const navegador = await chromium.launch({ executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", headless: true });
 const previas = process.env.PREVIAS;
-for (const r of ROLES) {
+for (const r of ROLES.filter((x) => !process.env.SOLO || x.archivo.startsWith(process.env.SOLO))) {
   const html = join(AQUI, `${r.archivo}.html`);
   writeFileSync(html, documento(r));
   const p = await navegador.newPage({ viewport: { width: 900, height: 1200 } });
