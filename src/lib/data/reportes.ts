@@ -50,7 +50,7 @@ export async function reporteIndicadores(p: Periodo, conCostos: boolean): Promis
       ["Costo: gastos de fábrica", costos.componentes.fabrica],
       ["Costo: gastos de administración", costos.componentes.administracion],
       ["Datos faltantes", faltan(costos.faltantes) || "Ninguno"],
-      ["Monto de pedidos (con total cargado)", ventas.montoPedidos],
+      ["Monto de pedidos (total del pedido o suma de sus renglones)", ventas.montoPedidos],
     );
   }
   const hojas: Hoja[] = [
@@ -285,7 +285,7 @@ export async function reportePedidos(conPrecios: boolean, hoy: string): Promise<
     {
       nombre: "Renglones",
       columnas: conPrecios
-        ? ["Pedido", "Cliente", "Código", "Producto", "Pedidas", "Armadas", "Despachadas", "m²", "Precio unitario"]
+        ? ["Pedido", "Cliente", "Código", "Producto", "Pedidas", "Armadas", "Despachadas", "m²", "Precio por pieza sin IVA"]
         : ["Pedido", "Cliente", "Código", "Producto", "Pedidas", "Armadas", "Despachadas", "m²"],
       filas: lineas.map((l) => {
         const fila: (string | number | null)[] = [

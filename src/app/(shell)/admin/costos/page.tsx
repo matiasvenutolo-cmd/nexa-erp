@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { costosDelMes, materialesConGrupo, productosConPrecio } from "@/lib/data/costos";
 import { puedeEditarCostos } from "@/lib/auth/permisos";
-import { GRUPO_LABEL, type GrupoCosto } from "@/lib/costos-reglas";
+import { GRUPO_LABEL, HORAS_POR_DIA_HABIL, PORCENTAJE_NEXA_POR_DEFECTO, diasHabiles, horasMaquinaPorDefecto, type GrupoCosto } from "@/lib/costos-reglas";
 import {
   agregarGastoAction,
   copiarGastosAction,
@@ -31,7 +31,9 @@ export default async function CostosPage({ searchParams }: { searchParams: Promi
   const [c, materiales, productos] = await Promise.all([costosDelMes(mes), materialesConGrupo(), productosConPrecio()]);
   const v = c.valores;
   const totalGastos = (tipo: "FABRICA" | "ADMINISTRACION") => c.gastos.filter((g) => g.tipo === tipo).reduce((t, g) => t + (Number(g.importe) * Number(g.porcentajeNexa)) / 100, 0);
-  const horasMes = v?.horasMaquinaMes ? Number(v.horasMaquinaMes) : null;
+  // Horas: las cargadas para este mes o 16 por día hábil (no se heredan de otro mes).
+  const horasMes = c.vigente.horasMaquinaMes;
+  const horasPropias = c.heredadoDe ? null : v?.horasMaquinaMes;
   const sinGrupo = materiales.filter((m) => m.grupo == null && m.tipo !== "MOLIENDA" && m.tipo !== "MUESTRA").length;
   const sinPrecio = productos.filter((p) => p.precio == null).length;
   const ocultos = <input type="hidden" name="mes" value={mes} />;
@@ -94,8 +96,10 @@ export default async function CostosPage({ searchParams }: { searchParams: Promi
             </label>
             <label className="campo">
               <span>Horas de máquina por mes</span>
-              <input name="horasMaquinaMes" inputMode="decimal" defaultValue={valorInput(v?.horasMaquinaMes)} disabled={!edita} className="input" placeholder="Ej.: 320" />
-              <span className="text-xs font-normal text-foreground-muted">Para repartir los gastos: un mes con poca producción no encarece cada pieza.</span>
+              <input name="horasMaquinaMes" inputMode="decimal" defaultValue={valorInput(horasPropias)} disabled={!edita} className="input" placeholder={fmtNumero(horasMaquinaPorDefecto(mes), 0)} />
+              <span className="text-xs font-normal text-foreground-muted">
+                Vacío: {HORAS_POR_DIA_HABIL} h por día hábil ({diasHabiles(mes)} de lunes a viernes = {fmtNumero(horasMaquinaPorDefecto(mes), 0)} h). Cargalo a mano para descontar feriados.
+              </span>
             </label>
             {edita && (
               <label className="campo">
@@ -220,7 +224,7 @@ export default async function CostosPage({ searchParams }: { searchParams: Promi
             </label>
             <label className="campo">
               <span>% para NEXA</span>
-              <input name="porcentajeNexa" required inputMode="decimal" className="input w-24" placeholder="Ej.: 40" />
+              <input name="porcentajeNexa" required inputMode="decimal" className="input w-24" defaultValue={PORCENTAJE_NEXA_POR_DEFECTO} />
             </label>
             <button className={BOTON}>Agregar gasto</button>
           </form>

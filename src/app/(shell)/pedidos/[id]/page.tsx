@@ -37,6 +37,7 @@ import { CancelarPedido } from "./acciones-pedido";
 import { BotonPrepararDespacho, ControlPrioridad, VincularProducto } from "./urgencia";
 import { RemitoLegal } from "./remito-legal";
 import { fmtFecha, fmtFechaHora, fmtMoneda, fmtNumero } from "@/lib/format";
+import { precioMostrado, unidadPrecio } from "@/lib/precio-linea";
 import { alertaEntrega } from "@/lib/data/planificacion";
 import { ROLES_ESTRUCTURA } from "@/lib/auth/permisos";
 import { FormAccion } from "@/components/form-accion";
@@ -82,6 +83,8 @@ export default async function DetallePedidoPage({
   const cubiertoPedido = conProducto.reduce((t, l) => t + (cobertura.get(l.lineaId)?.cubierto ?? 0), 0);
   const armable = disponibilidadArmado({ pendiente: pendCon, sinProducto: 0, faltaProducir: pendCon - cubiertoPedido, despachoEnCurso: false, pendienteConProducto: pendCon, cubierto: cubiertoPedido, faltaDetalle: [] });
   const hayPendienteDespachable = lineas.some((l) => l.productoId != null && l.pendiente > 0);
+  // Precio de venta por renglón (22/12/2026): pisos por m², accesorios por unidad, sin IVA.
+  const conPrecioLinea = conPrecios && pedido.lineas.some((l) => l.precioUnitario != null);
   const lineaPorId = new Map(pedido.lineas.map((l) => [l.id, l]));
   const posicionEnCola = new Map(cola.map((f, i) => [f.productoId, { posicion: i + 1, total: cola.length }]));
 
@@ -276,6 +279,7 @@ export default async function DetallePedidoPage({
                 <th className="px-4 py-2.5 text-right">En despacho</th>
                 <th className="px-4 py-2.5 text-right">Pendiente</th>
                 <th className="px-4 py-2.5">Stock</th>
+                {conPrecioLinea && <th className="px-4 py-2.5 text-right">Precio sin IVA</th>}
               </tr>
             </thead>
             <tbody>
@@ -329,6 +333,19 @@ export default async function DetallePedidoPage({
                         <EstadoStockLinea falta={cobertura.get(l.lineaId)?.faltaProducir ?? l.pendiente} sinSku={l.productoId == null} />
                       )}
                     </td>
+                    {conPrecioLinea && (
+                      <td className="whitespace-nowrap px-4 py-3 text-right">
+                        {det?.precioUnitario != null ? (
+                          <>
+                            {fmtMoneda(precioMostrado(Number(det.precioUnitario), { esAccesorio: det.productoEsAccesorio, m2PorUnidad: det.productoM2PorUnidad }))}
+                            <span className="text-xs text-foreground-muted"> / {unidadPrecio({ esAccesorio: det.productoEsAccesorio, m2PorUnidad: det.productoM2PorUnidad })}</span>
+                            <div className="text-xs text-foreground-muted">{fmtMoneda(Number(det.precioUnitario) * l.pedido)}</div>
+                          </>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                    )}
                   </tr>
                 );
               })}

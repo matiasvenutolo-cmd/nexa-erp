@@ -11,7 +11,7 @@ import { db } from "@/lib/db/client";
 import { compraMp, costoMes, gastoMes, materiaPrima, producto, color } from "@/lib/db/schema";
 import { puedeEditarCostos } from "@/lib/auth/permisos";
 import { registrarCambios, type Actor, type Resultado } from "@/lib/data/auditoria";
-import type { GrupoCosto, ValoresMes } from "@/lib/costos-reglas";
+import { horasMaquinaPorDefecto, type GrupoCosto, type ValoresMes } from "@/lib/costos-reglas";
 
 const MES = /^\d{4}-\d{2}-01$/;
 const SIN_PERMISO = { error: "Los costos los cargan Gerencia y Administración." };
@@ -28,12 +28,16 @@ export function resolverVigentes(costos: FilaCosto[], gastos: FilaGasto[]) {
     const c = ordenCostos.find((x) => x.mes <= mes) ?? null;
     const mesGastos = mesesGastos.find((m) => m <= mes) ?? null;
     const delMes = mesGastos ? gastos.filter((g) => g.mes === mesGastos) : [];
+    // Horas de máquina: las cargadas para ese mes; si no, 16 por día hábil
+    // (respuesta del cliente, 22/12/2026). No se arrastran de un mes a otro.
+    const horasCargadas = ordenCostos.find((x) => x.mes === mes)?.horasMaquinaMes;
     const suma = (tipo: "FABRICA" | "ADMINISTRACION") => delMes.filter((g) => g.tipo === tipo).reduce((t, g) => t + (Number(g.importe) * Number(g.porcentajeNexa)) / 100, 0);
     return {
       mes: c?.mes ?? null,
       precio: { COPOLIMERO: num(c?.precioCopolimero), PLASTOMER: num(c?.precioPlastomer), MASTER: num(c?.precioMaster) },
       costoHoraOperario: num(c?.costoHoraOperario),
-      horasMaquinaMes: num(c?.horasMaquinaMes),
+      horasMaquinaMes: horasCargadas != null ? Number(horasCargadas) : horasMaquinaPorDefecto(mes),
+      horasCalculadas: horasCargadas == null,
       mesGastos,
       gastosFabrica: mesGastos ? suma("FABRICA") : null,
       gastosAdministracion: mesGastos ? suma("ADMINISTRACION") : null,

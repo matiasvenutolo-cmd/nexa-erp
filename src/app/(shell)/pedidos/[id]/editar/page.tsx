@@ -6,6 +6,7 @@ import { puedeCrearPedido } from "@/lib/auth/permisos";
 import { verPrecios as verPreciosDe } from "@/lib/vista";
 import { FormularioEdicion } from "./formulario-edicion";
 import { EditorLineas } from "./lineas";
+import { EditorPrecios } from "./precios";
 import { productosParaCiclo } from "@/lib/data/produccion";
 
 export default async function EditarPedidoPage({ params }: { params: Promise<{ id: string }> }) {
@@ -22,6 +23,7 @@ export default async function EditarPedidoPage({ params }: { params: Promise<{ i
   // Hasta «listo para despachar» se cambian los productos; con entregas, pedido nuevo.
   const entregado = pedido.estado === "ENTREGADO" || pedido.estado === "PARCIALMENTE_DESPACHADO" || pedido.lineas.some((l) => l.unidadesDespachadas > 0);
   const productos = await productosParaCiclo();
+  const conPrecios = await verPreciosDe(usuario);
 
   return (
     <div className="max-w-2xl space-y-5">
@@ -45,9 +47,27 @@ export default async function EditarPedidoPage({ params }: { params: Promise<{ i
           />
         )}
       </section>
+      {conPrecios && (
+        <section className="panel space-y-3">
+          <h2 className="panel-titulo">Precios de venta</h2>
+          <EditorPrecios
+            pedidoId={pedidoId}
+            renglones={pedido.lineas
+              .filter((l) => l.productoId != null)
+              .map((l) => ({
+                lineaId: l.id,
+                codigo: l.productoCodigo ?? "",
+                descripcion: l.productoDescripcion ?? "",
+                precioPieza: l.precioUnitario != null ? Number(l.precioUnitario) : null,
+                esAccesorio: l.productoEsAccesorio,
+                m2PorUnidad: l.productoM2PorUnidad,
+              }))}
+          />
+        </section>
+      )}
       <section className="panel">
         <h2 className="panel-titulo">Datos comerciales y de entrega</h2>
-        <FormularioEdicion pedido={pedido} puedeVerPrecios={await verPreciosDe(usuario)} />
+        <FormularioEdicion pedido={pedido} puedeVerPrecios={conPrecios} />
       </section>
     </div>
   );

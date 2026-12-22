@@ -317,6 +317,8 @@ export type NuevaLineaInput = {
   productoId: number | null;
   colorTexto: string | null;
   unidadesPedidas: number;
+  /** Precio sin IVA por pieza (baldosa o unidad), si se cargó (22/12/2026). */
+  precioUnitario?: string | null;
 };
 
 export type NuevoPedidoInput = {
@@ -445,6 +447,7 @@ export async function crearPedido(input: NuevoPedidoInput): Promise<{ id: number
           productoId: l.productoId,
           colorTexto: l.colorTexto,
           unidadesPedidas: l.unidadesPedidas,
+          precioUnitario: l.precioUnitario ?? null,
         })
         .returning();
 
@@ -539,6 +542,37 @@ export async function editarLineasPedido(actor: Actor, pedidoId: number, cambios
     await crearAviso(tx, { tipo: "PEDIDO_MODIFICADO", destinoRol: "ADMINISTRACION", mensaje: `${mensaje} Revisalo antes del despacho.`, pedidoId, creadoPorId: actor.id });
     await crearAviso(tx, { tipo: "PEDIDO_MODIFICADO", destinoRol: "ENCARGADO", mensaje: `${mensaje} Revisá si cambia la planificación.`, pedidoId, creadoPorId: actor.id });
     await recalcularEstadoPedido(tx, pedidoId);
+    return {};
+  });
+}
+
+/**
+ * Precios de venta de los renglones (22/12/2026). Llegan como los carga
+ * Ventas (pisos por m², accesorios por unidad, sin IVA) y se guardan por pieza.
+ * Vacío borra el precio. Se puede en cualquier estado: el precio no mueve stock.
+ * El permiso de ver precios lo chequea la acción.
+ */
+export async function guardarPreciosPedido(actor: Actor, pedidoId: number, precios: { lineaId: number; valor: number | null }[]): Promise<Resultado> {
+  if (!puedeCrearPedido(actor.rol)) return { error: "No tenés permiso para modificar pedidos." };
+  if (precios.some((p) => p.valor != null && !(Number.isFinite(p.valor) && p.valor >= 0))) return { error: "El precio tiene que ser un número positivo." };
+  const { precioPorPieza } = await import("@/lib/precio-linea");
+  return db.transaction(async (tx) => {
+    const lineas = await tx
+      .select({ id: pedidoLinea.id, precio: pedidoLinea.precioUnitario, codigo: producto.codigo, esAccesorio: producto.esAccesorio, m2: producto.m2PorUnidad })
+      .from(pedidoLinea)
+      .leftJoin(producto, eq(pedidoLinea.productoId, producto.id))
+      .where(eq(pedidoLinea.pedidoId, pedidoId));
+    const cambios: { entidad: string; entidadId: number; campo: string; anterior: string | null; nuevo: string | null }[] = [];
+    for (const p of precios) {
+      const l = lineas.find((x) => x.id === p.lineaId);
+      if (!l) return { error: "Algún renglón no es de este pedido." };
+      const nuevo = p.valor == null ? null : precioPorPieza(p.valor, { esAccesorio: l.esAccesorio, m2PorUnidad: l.m2 != null ? Number(l.m2) : null }).toFixed(2);
+      if ((l.precio == null ? null : Number(l.precio).toFixed(2)) === nuevo) continue;
+      await tx.update(pedidoLinea).set({ precioUnitario: nuevo }).where(eq(pedidoLinea.id, l.id));
+      cambios.push({ entidad: "pedido", entidadId: pedidoId, campo: `precio ${l.codigo ?? `renglón ${l.id}`} (por pieza)`, anterior: l.precio, nuevo });
+    }
+    if (cambios.length === 0) return { error: "No hay cambios." };
+    await registrarCambios(tx, actor.id, cambios);
     return {};
   });
 }

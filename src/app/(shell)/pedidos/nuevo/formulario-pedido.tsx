@@ -4,7 +4,7 @@ import { useActionState, useMemo, useState } from "react";
 import { crearPedidoAction, type FormState } from "@/app/actions/pedidos";
 import { GRUPOS, coloresDeGrupo } from "@/lib/pedido-grupos";
 import type { FilaProducto } from "@/lib/data/catalogo";
-import { fmtNumero, hoyISO } from "@/lib/format";
+import { fmtMoneda, fmtNumero, hoyISO } from "@/lib/format";
 import { claveColor } from "@/lib/catalogo-normalizacion";
 import { resumirPedido } from "@/lib/resumen-pedido";
 import { ResumenPedido } from "@/components/resumen-pedido";
@@ -52,6 +52,8 @@ type Fila = {
   cantidad: string;
   /** Pisos: la cantidad se puede cargar en baldosas o en m² (listado del 7/11). */
   unidad: "baldosas" | "m2";
+  /** Precio sin IVA (respuesta del cliente, 22/12/2026): pisos por m², accesorios por unidad. */
+  precio: string;
   proveedorMasterId: string;
   masterNombre: string;
   masterCodigo: string;
@@ -75,6 +77,7 @@ const filaVacia = (): Fila => ({
   colorLibre: "",
   cantidad: "",
   unidad: "baldosas",
+  precio: "",
   proveedorMasterId: "",
   masterNombre: "",
   masterCodigo: "",
@@ -151,11 +154,15 @@ export function FormularioPedido({
         const valor = Number(String(f.cantidad).replace(",", ".")) || 0;
         const m2Baldosa = prod?.m2PorUnidad ?? M2_POR_BALDOSA;
         const cantidad = grupo.esPiso && f.unidad === "m2" ? Math.ceil(valor / m2Baldosa - 1e-9) : Math.floor(valor);
-        return { fila: f, grupo, colores, prod, cantidad };
+        // El precio se guarda por pieza (unidad canónica del renglón): el de m² × m² por baldosa.
+        const precio = f.precio.trim() ? Number(f.precio.replace(",", ".")) : null;
+        const precioPieza = precio != null && Number.isFinite(precio) && precio >= 0 ? Math.round((grupo.esPiso ? precio * m2Baldosa : precio) * 100) / 100 : null;
+        return { fila: f, grupo, colores, prod, cantidad, precioPieza, subtotal: precioPieza != null ? precioPieza * cantidad : null };
       }),
     [filas, productos],
   );
 
+  const sumaItems = filasResueltas.reduce((t, r) => t + (r.cantidad > 0 && r.subtotal != null ? r.subtotal : 0), 0);
   const baldosas = filasResueltas.reduce((t, r) => t + (r.grupo.esPiso ? r.cantidad : 0), 0);
   const palletPosible = baldosas >= palletMinimo;
 
@@ -166,6 +173,7 @@ export function FormularioPedido({
         productoId: r.prod?.id ?? null,
         colorTexto: r.prod?.colorNombre ?? r.fila.colorLibre.trim(),
         cantidad: r.cantidad,
+        ...(puedeVerPrecios && r.precioPieza != null ? { precioUnitario: r.precioPieza } : {}),
         ...(!r.prod && r.fila.productoId === LIBRE
           ? {
               crearProducto: true,
@@ -404,6 +412,22 @@ export function FormularioPedido({
                 {grupo.esPiso && f.unidad === "m2" && Number(f.cantidad) > 0 && (
                   <span className="text-xs font-semibold text-brand-azul">= {fmtNumero(filasResueltas.find((r) => r.fila.key === f.key)?.cantidad ?? 0, 0)} baldosas</span>
                 )}
+                {puedeVerPrecios && (
+                  <label className="flex w-full items-center gap-2 text-sm text-foreground-muted">
+                    <span className="whitespace-nowrap">Precio sin IVA $</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      value={f.precio}
+                      onChange={(e) => upd(f.key, { precio: e.target.value })}
+                      placeholder="opcional"
+                      className="input"
+                      aria-label={grupo.esPiso ? "Precio por m² sin IVA" : "Precio por unidad sin IVA"}
+                    />
+                    <span className="whitespace-nowrap">por {grupo.esPiso ? "m²" : "unidad"}</span>
+                  </label>
+                )}
                 {grupo.esPiso && prod?.stock != null && Number(f.cantidad) > 0 && (
                   <span className="text-xs text-foreground-muted">
                     stock {fmtNumero(prod.stock, 0)}
@@ -446,6 +470,7 @@ export function FormularioPedido({
               </Campo>
               <Campo label="Total">
                 <input name="total" type="number" min={0} step="0.01" className="input" />
+                {sumaItems > 0 && <span className="text-xs text-foreground-muted">Suma de los ítems sin IVA: {fmtMoneda(sumaItems)}</span>}
               </Campo>
               <Campo label="Seña">
                 <input name="senia" type="number" min={0} step="0.01" className="input" />

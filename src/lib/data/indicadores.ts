@@ -10,7 +10,8 @@
  *  - mano de obra: turnos cerrados (horas y piezas por operario). El costo
  *    no se calcula: el sistema no tiene el costo de la hora (pregunta abierta);
  *  - ventas: pedidos ingresados y lo despachado; el monto sale del «total»
- *    del pedido cuando se cargó (los renglones no tienen precio).
+ *    del pedido o, si no lo tiene, de la suma de sus renglones con precio
+ *    (precio por renglón desde el 22/12/2026, sin IVA).
  */
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
@@ -188,6 +189,21 @@ export async function costosDelPeriodo({ desde, hasta }: Periodo) {
         .groupBy(movimiento.origenId, materiaPrima.grupoCosto)
     : [];
   const vigentes = await vigentesPorMes();
+  // Precio de venta (22/12/2026): el promedio ponderado de los renglones con
+  // precio de los pedidos del período; si no hay, el precio de lista.
+  const preciosPedidos = new Map(
+    (
+      await db
+        .select({
+          productoId: pedidoLinea.productoId,
+          precio: sql<number>`sum(${pedidoLinea.precioUnitario} * ${pedidoLinea.unidadesPedidas}) / nullif(sum(${pedidoLinea.unidadesPedidas}), 0)`.mapWith(Number),
+        })
+        .from(pedidoLinea)
+        .innerJoin(pedido, eq(pedidoLinea.pedidoId, pedido.id))
+        .where(and(isNotNull(pedidoLinea.precioUnitario), isNotNull(pedidoLinea.productoId), sql`${pedido.estado} <> 'CANCELADO'`, sql`${pedido.fechaPedido} between ${desde} and ${hasta}`))
+        .groupBy(pedidoLinea.productoId)
+    ).map((x) => [x.productoId, x.precio] as const),
+  );
 
   const cero = (): Componentes => ({ materiaPrima: 0, manoDeObra: 0, fabrica: 0, administracion: 0 });
   const sumar = (a: Componentes, b: Componentes) => {
@@ -307,7 +323,9 @@ export async function costosDelPeriodo({ desde, hasta }: Periodo) {
       const costo = totalDe(a.componentes);
       const completo = a.faltantes.size === 0;
       const porPieza = completo && a.piezasBuenas > 0 ? r2(costo / a.piezasBuenas) : null;
-      const venta = precioPorPieza(a.precio, a.por, a.m2);
+      const dePedidos = a.productoId != null ? preciosPedidos.get(a.productoId) : undefined;
+      const venta = dePedidos != null && Number.isFinite(dePedidos) ? dePedidos : precioPorPieza(a.precio, a.por, a.m2);
+      const origenPrecio: "pedidos" | "lista" | null = dePedidos != null && Number.isFinite(dePedidos) ? "pedidos" : venta != null ? "lista" : null;
       return {
         productoId: a.productoId,
         codigo: a.codigo,
@@ -322,6 +340,7 @@ export async function costosDelPeriodo({ desde, hasta }: Periodo) {
         costoPorPieza: porPieza,
         costoPorM2: porPieza != null && a.m2 ? r2(porPieza / a.m2) : null,
         precioVentaPieza: venta != null ? r2(venta) : null,
+        origenPrecio,
         margen: margen(venta, porPieza),
         faltantes: [...a.faltantes],
       };
@@ -400,12 +419,14 @@ export async function indicadoresVentas({ desde, hasta }: Periodo) {
   const [ing] = await db
     .select({
       pedidos: sql<number>`count(distinct ${pedido.id})`.mapWith(Number),
-      conTotal: sql<number>`count(distinct ${pedido.id}) filter (where ${pedido.total} is not null)`.mapWith(Number),
+      conTotal: sql<number>`count(distinct ${pedido.id}) filter (where ${pedido.total} is not null or exists (select 1 from pedido_linea pl where pl.pedido_id = ${pedido.id} and pl.precio_unitario is not null))`.mapWith(Number),
     })
     .from(pedido)
     .where(and(eq(pedido.archivado, false), sql`${pedido.fechaPedido} between ${desde} and ${hasta}`));
   const [monto] = await db
-    .select({ total: sql<number>`coalesce(sum(${pedido.total}), 0)`.mapWith(Number) })
+    .select({
+      total: sql<number>`coalesce(sum(coalesce(${pedido.total}, (select sum(pl.precio_unitario * pl.unidades_pedidas) from pedido_linea pl where pl.pedido_id = ${pedido.id}))), 0)`.mapWith(Number),
+    })
     .from(pedido)
     .where(and(eq(pedido.archivado, false), sql`${pedido.fechaPedido} between ${desde} and ${hasta}`));
   const [unid] = await db

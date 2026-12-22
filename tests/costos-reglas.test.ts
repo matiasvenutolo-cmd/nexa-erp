@@ -8,7 +8,8 @@ import { describe, expect, it, vi } from "vitest";
 
 // Sólo funciones puras: la base no se usa (el mock evita que pida DATABASE_URL).
 vi.mock("@/lib/db/client", () => ({ db: {} }));
-import { calcularCosto, grupoPorDefecto, margen, precioPorPieza, type ValoresMes } from "@/lib/costos-reglas";
+import { PORCENTAJE_NEXA_POR_DEFECTO, calcularCosto, diasHabiles, grupoPorDefecto, horasMaquinaPorDefecto, margen, precioPorPieza, type ValoresMes } from "@/lib/costos-reglas";
+import { precioMostrado, precioPorPieza as precioRenglon, unidadPrecio } from "@/lib/precio-linea";
 import { resolverVigentes } from "@/lib/data/costos";
 import { libroXlsx, soloFecha } from "@/lib/xlsx";
 
@@ -70,6 +71,34 @@ describe("Valores vigentes por mes", () => {
     expect(v("2026-11-01")).toMatchObject({ mes: "2026-10-01", precio: { COPOLIMERO: 2800 }, mesGastos: "2026-10-01", gastosFabrica: 500, gastosAdministracion: 100 });
     expect(v("2026-12-01")).toMatchObject({ mes: "2026-12-01", precio: { COPOLIMERO: 3100 } });
     expect(v("2026-09-01")).toMatchObject({ mes: null, costoHoraOperario: null, mesGastos: null, gastosFabrica: null });
+  });
+});
+
+describe("Respuestas del cliente (22/12/2026)", () => {
+  it("horas de máquina: 16 por día hábil (lunes a viernes)", () => {
+    expect(diasHabiles("2026-12-01")).toBe(23);
+    expect(diasHabiles("2027-02-01")).toBe(20);
+    expect(horasMaquinaPorDefecto("2026-12-01")).toBe(368);
+  });
+  it("las horas cargadas valen sólo para su mes; si no, las calculadas", () => {
+    const fila = { mes: "2026-11-01", precioCopolimero: "2800", precioPlastomer: null, precioMaster: null, costoHoraOperario: "5000", horasMaquinaMes: "300", actualizadoEn: new Date(), actualizadoPorId: null };
+    const v = resolverVigentes([fila], []);
+    expect(v("2026-11-01")).toMatchObject({ horasMaquinaMes: 300, horasCalculadas: false });
+    expect(v("2026-12-01")).toMatchObject({ costoHoraOperario: 5000, horasMaquinaMes: 368, horasCalculadas: true });
+  });
+  it("gasto nuevo: 50 % para NEXA por defecto", () => {
+    expect(PORCENTAJE_NEXA_POR_DEFECTO).toBe(50);
+  });
+  it("precio del renglón: pisos por m², accesorios por unidad, guardado por pieza", () => {
+    const piso = { esAccesorio: false, m2PorUnidad: 0.16 };
+    const accesorio = { esAccesorio: true, m2PorUnidad: null };
+    expect(precioRenglon(20000, piso)).toBe(3200);
+    expect(precioMostrado(3200, piso)).toBe(20000);
+    expect(unidadPrecio(piso)).toBe("m²");
+    expect(precioRenglon(1500, accesorio)).toBe(1500);
+    expect(unidadPrecio(accesorio)).toBe("unidad");
+    // Sin m² cargado se usa 0,16 (igual que el formulario del pedido).
+    expect(precioRenglon(20000, { esAccesorio: false, m2PorUnidad: null })).toBe(3200);
   });
 });
 

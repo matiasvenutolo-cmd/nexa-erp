@@ -99,17 +99,41 @@ No hay que tocar nada del dominio de la empresa.
 En las dos opciones el pedido también queda dentro del sistema, como hasta
 ahora.
 
+## Respuestas del cliente (22/12/2026)
+
+1. **% de cada gasto para NEXA:** 50 %. Es el valor que propone el formulario
+   al agregar un gasto; se puede cambiar en cada uno.
+2. **Horas de máquina por mes:** 16 por día hábil. Si el mes no tiene horas
+   cargadas, el sistema calcula 16 × días hábiles (lunes a viernes; diciembre
+   2026: 23 días = 368 h). Ya no se arrastran las horas de un mes a otro. Si se
+   cargan a mano para ese mes, mandan las cargadas.
+3. **Precio de venta:** se carga en cada pedido, renglón por renglón, sin IVA:
+   los pisos por m² y los accesorios por unidad (se guarda por pieza). También
+   se puede cargar o corregir después, en «Editar pedido» → «Precios de venta»
+   (queda en el historial). Indicadores usa el promedio de los renglones con
+   precio de los pedidos del período; si ninguno lo trae, el precio de lista de
+   Administración → Costos. El monto de pedidos toma el total del pedido o, si
+   no lo tiene, la suma de sus renglones.
+4. **Mail:** opción B (sin intervención del cliente). Remitente «Eduardo
+   González (NEXA)» desde una casilla de avisos; las respuestas van a la
+   casilla real de Eduardo (`MAIL_REPLY_TO`, configurada en Vercel; no se
+   guarda en el repositorio). Falta la cuenta del servicio de mail con el
+   dominio de avisos verificado.
+5. **«Cinco correcciones previas»:** no se sabe cuáles son. Queda para
+   preguntarle a Ignacio.
+6. **Borrado:** se borran todos los pedidos y clientes (también los 4 de
+   Alejandra y los 3 de MITRE PADEL), y además ahora las producciones y los
+   movimientos de materia prima de prueba. Después el cliente manda el stock
+   actualizado de pisos y de materia prima. Ver
+   `scripts/borrar-datos-de-prueba.ts`.
+
 ## Preguntas abiertas
 
-1. ¿Con qué % de cada gasto para NEXA se arranca? Lo carga Gerencia. — Gerencia.
-2. ¿Cuántas horas de máquina por mes se toman para repartir gastos? (El ejemplo
-   usa 320 h.) — Gerencia.
-3. Precio de venta: ¿por m² para los pisos y por pieza para los accesorios? —
-   Ventas / Gerencia.
-4. Mail: opción A u opción B, y la dirección real de Eduardo. — Ignacio con el
-   cliente.
-5. La propuesta menciona «cinco correcciones previas» que distorsionan los
+1. ¿Los feriados se descuentan de las horas de máquina? Hoy cuenta lunes a
+   viernes; un mes con feriados se puede corregir a mano. — Gerencia.
+2. La propuesta menciona «cinco correcciones previas» que distorsionan los
    indicadores, pero la lista no está en el documento. — Ignacio.
+3. ¿Desde qué dominio sale la casilla de avisos del mail (opción B)? — Matías.
 
 ## Borrado de los datos de prueba (script listo, sin correr)
 

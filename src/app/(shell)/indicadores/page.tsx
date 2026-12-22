@@ -265,7 +265,7 @@ export default async function IndicadoresPage({ searchParams }: { searchParams: 
           <Dato valor={fmtNumero(v.m2Pedidos, 1)} label="m² pedidos" />
           <Dato valor={fmtNumero(v.unidadesPedidas, 0)} label="Unidades pedidas" />
           <Dato valor={fmtNumero(v.unidadesDespachadas, 0)} label={`Unidades despachadas (${v.despachos} ${v.despachos === 1 ? "despacho" : "despachos"})`} />
-          {precios && <Dato valor={v.pedidosConTotal ? fmtMoneda(v.montoPedidos) : "—"} label={`Monto de pedidos (${v.pedidosConTotal} de ${v.pedidos} con total cargado)`} />}
+          {precios && <Dato valor={v.pedidosConTotal ? fmtMoneda(v.montoPedidos) : "—"} label={`Monto de pedidos (${v.pedidosConTotal} de ${v.pedidos} con total o precios)`} />}
         </div>
       </section>
     </div>
@@ -366,7 +366,10 @@ function Costos({ c, carga }: { c: CostosPeriodo; carga: boolean }) {
                   <td className="whitespace-nowrap text-right tabular-nums">{fmtNumero(x.piezasBuenas, 0)}</td>
                   <td className="whitespace-nowrap text-right tabular-nums">{x.costoPorPieza != null ? pesos(x.costoPorPieza) : <span className="text-xs text-foreground-muted">incompleto</span>}</td>
                   <td className="whitespace-nowrap text-right tabular-nums">{pesos(x.costoPorM2)}</td>
-                  <td className="whitespace-nowrap text-right tabular-nums">{x.precioVentaPieza != null ? pesos(x.precioVentaPieza) : <span className="text-xs text-foreground-muted">sin precio</span>}</td>
+                  <td className="whitespace-nowrap text-right tabular-nums">
+                    {x.precioVentaPieza != null ? pesos(x.precioVentaPieza) : <span className="text-xs text-foreground-muted">sin precio</span>}
+                    {x.origenPrecio && <span className="block text-xs text-foreground-muted">{x.origenPrecio === "pedidos" ? "de los pedidos" : "de lista"}</span>}
+                  </td>
                   <td className={`text-right tabular-nums ${x.margen && x.margen.pct < 0 ? "font-semibold text-[var(--estado-critico-fg)]" : ""}`}>
                     {x.margen ? `${fmtNumero(x.margen.pct, 1)} %` : "—"}
                   </td>
@@ -379,6 +382,9 @@ function Costos({ c, carga }: { c: CostosPeriodo; carga: boolean }) {
               {c.sinPrecioVenta} {c.sinPrecioVenta === 1 ? "producto sin precio de venta" : "productos sin precio de venta"}: sin margen. {linkCostos}
             </p>
           )}
+          <p className="px-5 pb-4 pt-1 text-xs text-foreground-muted">
+            Precio de venta por pieza, sin IVA: el promedio de los pedidos del período que lo traen; si ninguno lo trae, el precio de lista.
+          </p>
         </section>
       </div>
     </section>

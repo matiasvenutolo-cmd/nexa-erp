@@ -10,6 +10,7 @@ import {
   asignarProductoALinea,
   archivarPedido,
   editarLineasPedido,
+  guardarPreciosPedido,
   type CambioLineaPedido,
 } from "@/lib/data/pedidos";
 import { resolverClienteDelPedido } from "@/lib/data/clientes";
@@ -17,6 +18,7 @@ import { crearProductoNuevo } from "@/lib/data/catalogo";
 import { getUsuarioActual } from "@/lib/session";
 import { puedeCrearPedido, puedeCrearProducto } from "@/lib/auth/permisos";
 import { verPrecios as verPreciosDe } from "@/lib/vista";
+import { parseCantidadAR } from "@/lib/presentaciones";
 import type { FamiliaProducto, TipoProducto } from "@/lib/catalogo-normalizacion";
 
 export type FormState = { error?: string; ok?: boolean };
@@ -25,6 +27,8 @@ type LineaEntrante = {
   productoId: number | null;
   colorTexto: string | null;
   cantidad: number;
+  /** Precio sin IVA por pieza (22/12/2026); sólo lo manda quien ve precios. */
+  precioUnitario?: number | null;
   // Presentes sólo cuando la línea pide dar de alta el color como producto
   // nuevo (docs/06-comentarios-produccion.md §5).
   crearProducto?: boolean;
@@ -119,6 +123,7 @@ export async function crearPedidoAction(_prev: FormState, fd: FormData): Promise
   const senia = verPrecios ? String(fd.get("senia") ?? "").trim() : "";
   const metodoPago = verPrecios ? String(fd.get("metodoPago") ?? "").trim() || null : null;
   const numeroComprobante = verPrecios ? String(fd.get("numeroComprobante") ?? "").trim() || null : null;
+  const precioDe = (l: LineaEntrante) => (verPrecios && typeof l.precioUnitario === "number" && Number.isFinite(l.precioUnitario) && l.precioUnitario >= 0 ? l.precioUnitario.toFixed(2) : null);
 
   const creado = await crearPedido({
     clienteId: cid,
@@ -140,6 +145,7 @@ export async function crearPedidoAction(_prev: FormState, fd: FormData): Promise
       productoId: l.productoId,
       colorTexto: l.colorTexto,
       unidadesPedidas: Math.round(l.cantidad),
+      precioUnitario: precioDe(l),
     })),
     prioridad,
     motivoPrioridad: String(fd.get("motivoPrioridad") ?? "").trim() || null,
@@ -252,3 +258,23 @@ export async function editarLineasPedidoAction(_p: { error?: string; ok?: string
   return { ok: "Productos actualizados: Administración y el Encargado recibieron el aviso." };
 }
 
+
+/** Precios de venta de los renglones (22/12/2026): sólo quien ve precios. */
+export async function guardarPreciosPedidoAction(_p: { error?: string; ok?: string }, fd: FormData): Promise<{ error?: string; ok?: string }> {
+  const u = await getUsuarioActual();
+  if (!(await verPreciosDe(u))) return { error: "Los precios los carga quien ve precios." };
+  const pedidoId = Number(fd.get("pedidoId"));
+  const precios: { lineaId: number; valor: number | null }[] = [];
+  for (const [k, v] of fd.entries()) {
+    if (!k.startsWith("precio_")) continue;
+    const txt = String(v).trim();
+    const valor = txt === "" ? null : parseCantidadAR(txt);
+    if (txt !== "" && valor == null) return { error: `No se entiende el precio «${txt}».` };
+    precios.push({ lineaId: Number(k.slice(7)), valor });
+  }
+  const r = await guardarPreciosPedido(u, pedidoId, precios);
+  if (r.error) return { error: r.error };
+  revalidatePath(`/pedidos/${pedidoId}`);
+  revalidatePath("/indicadores");
+  return { ok: "Precios guardados." };
+}

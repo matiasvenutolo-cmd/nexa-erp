@@ -333,6 +333,44 @@ describe("Costos y reportes (docs/26)", () => {
     expect(sug.COPOLIMERO?.precio).toBeCloseTo(1500, 2);
   });
 
+  it("precio por renglón del pedido (22/12/2026): manda sobre el de lista en el margen", async () => {
+    const { crearPedido, guardarPreciosPedido } = await import("@/lib/data/pedidos");
+    const { costosDelPeriodo, indicadoresVentas } = await import("@/lib/data/indicadores");
+    const periodo = { desde: hoy, hasta: hoy };
+    const r = await crearPedido({
+      clienteId: s.cliente.id, fechaPedido: hoy, fechaEntregaPactada: null, numeroOrden: "PRECIO-1", contacto: null, domicilioEntrega: null, modoEntrega: null,
+      requiereColocacion: false, metodoPago: null, total: null, senia: null, numeroComprobante: null, observaciones: null, usuarioId: s.usuarios.ADMINISTRACION.id,
+      // 22.500 $/m² de rejilla (0,16 m²) = 3.600 por baldosa.
+      lineas: [{ productoId: s.productos.rejNegro.id, unidadesPedidas: 100, colorTexto: null, precioUnitario: "3600.00" }],
+    });
+    if (!("id" in r)) throw new Error(r.error);
+    let k = await costosDelPeriodo(periodo);
+    let x = k.productos.find((p) => p.productoId === s.productos.rejNegro.id)!;
+    expect(x.precioVentaPieza).toBeCloseTo(3600, 2);
+    expect(x.origenPrecio).toBe("pedidos");
+    const v = await indicadoresVentas(periodo);
+    expect(v.montoPedidos).toBeGreaterThanOrEqual(360000);
+
+    // Se corrige desde «Editar pedido», por m²; queda en el historial. Quien no gestiona pedidos no puede.
+    const [linea] = await db().select().from(schema.pedidoLinea).where(eq(schema.pedidoLinea.pedidoId, r.id));
+    expect((await guardarPreciosPedido(s.usuarios.DESPACHO, r.id, [{ lineaId: linea.id, valor: 25000 }])).error).toBeTruthy();
+    expect((await guardarPreciosPedido(s.usuarios.ADMINISTRACION, r.id, [{ lineaId: linea.id, valor: 25000 }])).error).toBeUndefined();
+    const [l2] = await db().select().from(schema.pedidoLinea).where(eq(schema.pedidoLinea.id, linea.id));
+    expect(Number(l2.precioUnitario)).toBe(4000);
+    const hist = await db().select().from(schema.auditoriaConfig).where(and(eq(schema.auditoriaConfig.entidad, "pedido"), eq(schema.auditoriaConfig.entidadId, String(r.id))));
+    expect(hist.some((h) => h.campo.startsWith("precio") && h.valorNuevo === "4000.00")).toBe(true);
+    k = await costosDelPeriodo(periodo);
+    x = k.productos.find((p) => p.productoId === s.productos.rejNegro.id)!;
+    expect(x.precioVentaPieza).toBeCloseTo(4000, 2);
+
+    // Sin precio en el renglón vuelve al de lista.
+    expect((await guardarPreciosPedido(s.usuarios.ADMINISTRACION, r.id, [{ lineaId: linea.id, valor: null }])).error).toBeUndefined();
+    k = await costosDelPeriodo(periodo);
+    x = k.productos.find((p) => p.productoId === s.productos.rejNegro.id)!;
+    expect(x.origenPrecio).toBe("lista");
+    expect(x.precioVentaPieza).toBeCloseTo(3200, 2);
+  });
+
   it("los reportes arman sus hojas y respetan precios", async () => {
     const r = await import("@/lib/data/reportes");
     const periodo = { desde: hoy, hasta: hoy };

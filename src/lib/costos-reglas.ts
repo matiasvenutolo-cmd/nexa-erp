@@ -21,12 +21,38 @@ export function grupoPorDefecto(tipo: TipoMp, nombre: string): GrupoCosto | null
   return n.includes("plastomer") && !n.includes("copolimero") && !n.includes("copolímero") ? "PLASTOMER" : "COPOLIMERO";
 }
 
+/** Horas de máquina por día hábil para repartir los gastos (respuesta del cliente, 22/12/2026). */
+export const HORAS_POR_DIA_HABIL = 16;
+
+/** Días hábiles de un mes «AAAA-MM-01»: lunes a viernes (los feriados no se descuentan; ver docs/26). */
+export function diasHabiles(mes: string): number {
+  const [y, m] = mes.split("-").map(Number);
+  const dias = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  let n = 0;
+  for (let d = 1; d <= dias; d++) {
+    const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    if (dow !== 0 && dow !== 6) n++;
+  }
+  return n;
+}
+
+/** Horas de máquina del mes si no se cargaron a mano: 16 por día hábil. */
+export function horasMaquinaPorDefecto(mes: string): number {
+  return HORAS_POR_DIA_HABIL * diasHabiles(mes);
+}
+
+/** % de cada gasto que se lleva NEXA cuando se agrega uno nuevo (respuesta del cliente, 22/12/2026). */
+export const PORCENTAJE_NEXA_POR_DEFECTO = 50;
+
 /** Valores vigentes para un mes: los del mes o los del último mes cargado. */
 export type ValoresMes = {
   mes: string | null;
   precio: Record<GrupoCosto, number | null>;
   costoHoraOperario: number | null;
+  /** Las cargadas para ESE mes o, si no, 16 por día hábil. */
   horasMaquinaMes: number | null;
+  /** true si las horas son las calculadas (16 por día hábil), no las cargadas. */
+  horasCalculadas?: boolean;
   /** Mes del que salen los gastos (el último con gastos cargados). */
   mesGastos: string | null;
   /** Gastos del mes ya multiplicados por el % de NEXA. */
